@@ -975,48 +975,107 @@ function setupEventListeners() {
     });
   }
 
+  const syncChartResultsEntry = (marketName, marketId, dateIso, rawVal, drawTime = null) => {
+    if (!marketName || !dateIso) return;
+    const cleanName = String(marketName).trim();
+    const cleanLower = cleanName.toLowerCase();
+    const resStr = extractResultString(rawVal);
+    const isCleared = !resStr || resStr === 'XX' || resStr === '--';
+
+    if (isCleared) {
+      allResults = allResults.filter(
+        (r) =>
+          !(
+            extractIsoDate(r.result_date) === dateIso &&
+            ((marketId && r.market_id && String(r.market_id) === String(marketId)) ||
+              (r.market_name && r.market_name.trim().toLowerCase() === cleanLower))
+          )
+      );
+      return;
+    }
+
+    const idx = allResults.findIndex(
+      (r) =>
+        extractIsoDate(r.result_date) === dateIso &&
+        ((marketId && r.market_id && String(r.market_id) === String(marketId)) ||
+          (r.market_name && r.market_name.trim().toLowerCase() === cleanLower))
+    );
+
+    const item = {
+      id: idx !== -1 ? allResults[idx].id : `live-${marketId || cleanLower}-${dateIso}`,
+      market_id: marketId || (idx !== -1 ? allResults[idx].market_id : null),
+      market_name: cleanName,
+      result_date: dateIso,
+      result: resStr,
+      result_number: resStr,
+      draw_time: drawTime || (idx !== -1 ? allResults[idx].draw_time : null)
+    };
+    if (idx !== -1) {
+      allResults[idx] = { ...allResults[idx], ...item };
+    } else {
+      allResults.unshift(item);
+    }
+  };
+
+  const silentRefreshChart = async () => {
+    try {
+      const [freshMarkets, freshResults] = await Promise.all([
+        fetchMarkets(),
+        fetchAllResults()
+      ]);
+      allMarkets = freshMarkets || [];
+      allResults = freshResults || [];
+      if (currentMarket) {
+        const updated = allMarkets.find(
+          (m) =>
+            String(m.id) === String(currentMarket.id) ||
+            m.market_name?.trim().toLowerCase() === currentMarket.market_name?.trim().toLowerCase()
+        );
+        if (updated) currentMarket = updated;
+      }
+      updateKnownMarkets(allMarkets);
+      populateMonthDropdown();
+      renderCurrentView();
+    } catch {
+      // ignore transient refresh failure
+    }
+  };
+
   // Live Server Realtime Subscription
   onRealtimeChange(async (payload) => {
     if (!payload) return;
     const rec = payload.record;
 
-    if (!rec) {
-      try {
-        const [freshMarkets, freshResults] = await Promise.all([
-          fetchMarkets(),
-          fetchAllResults()
-        ]);
-        allMarkets = freshMarkets || [];
-        allResults = freshResults || [];
-        populateMonthDropdown();
-        renderCurrentView();
-      } catch {
-        // ignore
-      }
+    if (!rec || payload.eventType === 'SYNC') {
+      await silentRefreshChart();
       return;
     }
 
+    const todayIso = getTodayIsoDateStr();
+    const yesterdayIso = getYesterdayIsoDateStr();
+
     if (payload.table === 'all_results' || payload.table === 'daily_results') {
       const normDate = extractIsoDate(rec.result_date);
-      if (payload.eventType === 'DELETE') {
+      const rawRes = (rec.result !== undefined && rec.result !== null) ? rec.result : rec.result_number;
+      const resStr = extractResultString(rawRes);
+      const isCleared = payload.eventType === 'DELETE' || !resStr || resStr === 'XX' || resStr === '--';
+      const recNameLower = (rec.market_name || '').trim().toLowerCase();
+
+      if (isCleared) {
         allResults = allResults.filter(r =>
           !(
             (rec.id && String(r.id) === String(rec.id)) ||
-            (rec.market_name && normDate && r.market_name?.trim().toLowerCase() === rec.market_name.trim().toLowerCase() && extractIsoDate(r.result_date) === normDate)
+            (normDate && extractIsoDate(r.result_date) === normDate &&
+              ((rec.market_id && r.market_id && String(r.market_id) === String(rec.market_id)) ||
+                (recNameLower && r.market_name?.trim().toLowerCase() === recNameLower)))
           )
         );
-        populateMonthDropdown();
-        renderCurrentView();
-        return;
-      }
-
-      const rawRes = (rec.result !== undefined && rec.result !== null) ? rec.result : rec.result_number;
-      const resStr = extractResultString(rawRes);
-
-      if (normDate && resStr && rec.market_name) {
+      } else if (normDate && rec.market_name) {
         const existingIdx = allResults.findIndex(r =>
-          (r.id && String(r.id) === String(rec.id)) ||
-          (r.market_name && r.market_name.trim().toLowerCase() === rec.market_name.trim().toLowerCase() && extractIsoDate(r.result_date) === normDate)
+          (rec.id && String(r.id) === String(rec.id)) ||
+          (normDate && extractIsoDate(r.result_date) === normDate &&
+            ((rec.market_id && r.market_id && String(r.market_id) === String(rec.market_id)) ||
+              (recNameLower && r.market_name?.trim().toLowerCase() === recNameLower)))
         );
 
         const normalizedItem = {
@@ -1035,14 +1094,27 @@ function setupEventListeners() {
           allResults.unshift(normalizedItem);
         }
 
-        if (resStr && resStr !== 'XX' && resStr !== '--') {
+        if (normDate === todayIso) {
           checkAndNotifyResultUpdate(rec.market_name, resStr, rec.draw_time, normDate);
         }
-
-        populateMonthDropdown();
-        renderCurrentView();
         showToast(`⚡ New record received for ${rec.market_name}: ${resStr}`, 'info');
       }
+
+      const matchedMarket = allMarkets.find(
+        (m) =>
+          (rec.market_id && String(m.id) === String(rec.market_id)) ||
+          (recNameLower && m.market_name?.trim().toLowerCase() === recNameLower)
+      );
+      if (matchedMarket && normDate === todayIso) {
+        matchedMarket.today_number = isCleared ? 'XX' : resStr;
+        matchedMarket.first_number = isCleared ? 'XX' : resStr;
+      } else if (matchedMarket && normDate === yesterdayIso) {
+        matchedMarket.yesterday_number = isCleared ? '--' : resStr;
+        matchedMarket.second_number = isCleared ? '--' : resStr;
+      }
+
+      populateMonthDropdown();
+      renderCurrentView();
     } else if (payload.table === 'results') {
       if (payload.eventType === 'DELETE') {
         allMarkets = allMarkets.filter(m => String(m.id) !== String(rec.id));
@@ -1061,16 +1133,38 @@ function setupEventListeners() {
           currentMarket = rec;
         }
 
+        syncChartResultsEntry(rec.market_name, rec.id, todayIso, rec.today_number ?? rec.first_number, rec.draw_time);
+        syncChartResultsEntry(rec.market_name, rec.id, yesterdayIso, rec.yesterday_number ?? rec.second_number, rec.draw_time);
+
         const todayStr = extractResultString(rec.today_number);
         if (todayStr && todayStr !== 'XX' && todayStr !== '--') {
-          checkAndNotifyResultUpdate(rec.market_name, todayStr, rec.draw_time, getTodayIsoDateStr());
+          checkAndNotifyResultUpdate(rec.market_name, todayStr, rec.draw_time, todayIso);
         }
       }
 
       updateKnownMarkets(allMarkets);
+      populateMonthDropdown();
       renderCurrentView();
     }
   });
+
+  // Sync automatically on tab return & periodic background refresh
+  let lastChartFocusSyncAt = 0;
+  const triggerChartFocusSync = () => {
+    const now = Date.now();
+    if (document.hidden || !navigator.onLine || now - lastChartFocusSyncAt < 2000) return;
+    lastChartFocusSyncAt = now;
+    silentRefreshChart();
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') triggerChartFocusSync();
+  });
+  window.addEventListener('focus', triggerChartFocusSync);
+  setInterval(() => {
+    if (!document.hidden && navigator.onLine) {
+      silentRefreshChart();
+    }
+  }, 15000);
 
   // Setup Fullscreen Mode for All Markets Matrix Chart
   setupMatrixFullscreen();

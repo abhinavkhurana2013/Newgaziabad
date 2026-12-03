@@ -64,6 +64,8 @@ function notifyRealtimeListeners(payload) {
   });
 }
 
+let hasConnectedOnce = false;
+
 function connectEventSource() {
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
   if (eventSource) return;
@@ -72,6 +74,10 @@ function connectEventSource() {
     eventSource = new EventSource('/api/events');
     eventSource.addEventListener('connected', () => {
       setServerStatus('online');
+      if (hasConnectedOnce) {
+        notifyRealtimeListeners({ eventType: 'SYNC', table: 'all', record: null });
+      }
+      hasConnectedOnce = true;
     });
     eventSource.addEventListener('change', (ev) => {
       try {
@@ -561,6 +567,7 @@ export async function addMarket(market) {
   });
   const rec = normalizeMarketRecord(data.market);
   broadcastLocalChange({ eventType: 'INSERT', table: 'results', record: rec });
+  broadcastLocalChange({ eventType: 'SYNC', table: 'all_results', record: null });
   return rec;
 }
 
@@ -571,6 +578,7 @@ export async function updateMarket(id, market) {
   });
   const rec = normalizeMarketRecord(data.market);
   broadcastLocalChange({ eventType: 'UPDATE', table: 'results', record: rec });
+  broadcastLocalChange({ eventType: 'SYNC', table: 'all_results', record: null });
   return rec;
 }
 
@@ -592,11 +600,30 @@ export async function saveDailyResultRecord(marketName, resultDate, resultNumber
       market_id: marketId
     })
   });
-  broadcastLocalChange({
-    eventType: 'UPDATE',
-    table: 'all_results',
-    record: data.dailyResult || { market_name: marketName, result_date: resultDate }
-  });
+  if (data.market) {
+    broadcastLocalChange({
+      eventType: 'UPDATE',
+      table: 'results',
+      record: normalizeMarketRecord(data.market)
+    });
+  }
+  if (data.dailyResult) {
+    broadcastLocalChange({
+      eventType: 'UPDATE',
+      table: 'all_results',
+      record: data.dailyResult
+    });
+  } else {
+    broadcastLocalChange({
+      eventType: 'DELETE',
+      table: 'all_results',
+      record: {
+        market_id: data.market ? data.market.id : marketId,
+        market_name: data.market ? data.market.market_name : marketName,
+        result_date: resultDate
+      }
+    });
+  }
   return data;
 }
 

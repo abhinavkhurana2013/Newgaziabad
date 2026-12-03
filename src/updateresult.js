@@ -189,12 +189,25 @@ function renderOverdueBanner() {
   banner.classList.remove('hidden');
 }
 
+function lookupDateMapValue(map, marketName) {
+  if (!map || !marketName) return undefined;
+  if (map.has(marketName)) return map.get(marketName);
+  const target = String(marketName).trim().toLowerCase();
+  for (const [k, v] of map.entries()) {
+    if (String(k).trim().toLowerCase() === target) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
 function getValueForMarketOnSelectedDate(market) {
   const todayIso = getTodayIsoDateStr();
   const yesterdayIso = getYesterdayIsoDateStr();
 
-  if (selectedDateMap.has(market.market_name)) {
-    return selectedDateMap.get(market.market_name);
+  const mapped = lookupDateMapValue(selectedDateMap, market.market_name);
+  if (mapped !== undefined) {
+    return mapped;
   }
   if (selectedQuickDate === todayIso) {
     const val = formatTodayDisplayNumber(market.today_number);
@@ -677,7 +690,21 @@ function attachWorkspaceListeners() {
 
   // Live SSE updates
   onRealtimeChange(async () => {
-    await refreshWorkspaceData();
+    const ws = document.getElementById('admin-workspace');
+    if (ws && !ws.classList.contains('hidden')) {
+      await refreshWorkspaceData();
+    }
+  });
+
+  // Sync workspace when returning to tab if unlocked
+  let lastAdminFocusSyncAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    const ws = document.getElementById('admin-workspace');
+    const now = Date.now();
+    if (document.visibilityState === 'visible' && ws && !ws.classList.contains('hidden') && now - lastAdminFocusSyncAt >= 2000) {
+      lastAdminFocusSyncAt = now;
+      refreshWorkspaceData();
+    }
   });
 }
 

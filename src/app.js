@@ -42,14 +42,70 @@ let selectedUserDateIso = getTodayIsoDateStr();
 let cachedDateResults = new Map(); // dateIso -> Map(market_name -> result_number)
 let knownTodayResultsMap = new Map(); // market_name -> declared_number
 
+function lookupDateMapValue(map, marketName) {
+  if (!map || !marketName) return undefined;
+  if (map.has(marketName)) return map.get(marketName);
+  const target = String(marketName).trim().toLowerCase();
+  for (const [k, v] of map.entries()) {
+    if (String(k).trim().toLowerCase() === target) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+function upsertOrRemoveAllResultsEntry(marketName, marketId, dateIso, rawVal, drawTime = null) {
+  if (!marketName || !dateIso) return;
+  const cleanName = String(marketName).trim();
+  const cleanLower = cleanName.toLowerCase();
+  const resStr = extractResultString(rawVal);
+  const isCleared = !resStr || resStr === 'XX' || resStr === '--';
+
+  if (isCleared) {
+    allResults = allResults.filter(
+      (r) =>
+        !(
+          extractIsoDate(r.result_date) === dateIso &&
+          ((marketId && r.market_id && String(r.market_id) === String(marketId)) ||
+            (r.market_name && r.market_name.trim().toLowerCase() === cleanLower))
+        )
+    );
+    return;
+  }
+
+  const idx = allResults.findIndex(
+    (r) =>
+      extractIsoDate(r.result_date) === dateIso &&
+      ((marketId && r.market_id && String(r.market_id) === String(marketId)) ||
+        (r.market_name && r.market_name.trim().toLowerCase() === cleanLower))
+  );
+
+  const normalized = {
+    id: idx !== -1 ? allResults[idx].id : `live-${marketId || cleanLower}-${dateIso}`,
+    market_id: marketId || (idx !== -1 ? allResults[idx].market_id : null),
+    market_name: cleanName,
+    result_date: dateIso,
+    result: resStr,
+    result_number: resStr,
+    draw_time: drawTime || (idx !== -1 ? allResults[idx].draw_time : null)
+  };
+
+  if (idx !== -1) {
+    allResults[idx] = { ...allResults[idx], ...normalized };
+  } else {
+    allResults.unshift(normalized);
+  }
+}
+
 function checkAndTriggerAnnouncements(marketsList, dateResultsMap) {
   if (!Array.isArray(marketsList)) return;
   const todayIso = getTodayIsoDateStr();
   marketsList.forEach(m => {
     const marketName = m.market_name;
     let declaredNum = null;
-    if (dateResultsMap && dateResultsMap.has(marketName)) {
-      declaredNum = extractResultString(dateResultsMap.get(marketName));
+    const mappedVal = lookupDateMapValue(dateResultsMap, marketName);
+    if (mappedVal !== undefined) {
+      declaredNum = extractResultString(mappedVal);
     } else {
       const raw = m.today_number !== undefined ? m.today_number : m.first_number;
       declaredNum = extractResultString(raw);
@@ -83,7 +139,7 @@ async function getDateResults(dateIso) {
         const rawRes = (item.result !== undefined && item.result !== null) ? item.result : item.result_number;
         const resStr = extractResultString(rawRes);
         if (item.market_name && resStr) {
-          resultMap.set(item.market_name, resStr);
+          resultMap.set(item.market_name.trim(), resStr);
         }
       }
     });
@@ -92,14 +148,14 @@ async function getDateResults(dateIso) {
   if (cachedDateResults.has(normDate)) {
     const cached = cachedDateResults.get(normDate);
     cached.forEach((val, name) => {
-      if (!resultMap.has(name)) resultMap.set(name, val);
+      if (lookupDateMapValue(resultMap, name) === undefined) resultMap.set(name, val);
     });
     return resultMap;
   }
 
   const dbMap = await fetchDailyResultsForDate(normDate);
   dbMap.forEach((val, name) => {
-    if (!resultMap.has(name)) resultMap.set(name, val);
+    if (lookupDateMapValue(resultMap, name) === undefined) resultMap.set(name, val);
   });
   cachedDateResults.set(normDate, resultMap);
   return resultMap;
@@ -165,37 +221,40 @@ export async function initApp() {
   onRealtimeChange(async (payload) => {
     const { eventType, record, table } = payload || {};
 
-    if (!record) {
+    if (!record || eventType === 'SYNC') {
       await loadMarketsData(false);
       return;
     }
 
+    const todayIso = getTodayIsoDateStr();
+    const yesterdayIso = getPreviousIsoDateStr(todayIso);
+
     if (table === 'all_results' || table === 'daily_results') {
       const normDate = extractIsoDate(record.result_date);
       const rawRes = (record.result !== undefined && record.result !== null) ? record.result : record.result_number;
-      const resStr = extractResultString(rawRes) || 'XX';
+      const resStr = extractResultString(rawRes);
+      const isCleared = eventType === 'DELETE' || !resStr || resStr === 'XX' || resStr === '--';
       const recordId = record.id;
+      const recNameLower = (record.market_name || '').trim().toLowerCase();
 
-      // Check if real-time web notification should be sent
-      if (eventType !== 'DELETE' && normDate === getTodayIsoDateStr() && resStr !== 'XX' && resStr !== '--') {
+      if (!isCleared && normDate === todayIso) {
         checkAndNotifyResultUpdate(record.market_name, resStr, record.draw_time, normDate);
       }
 
-      if (eventType === 'DELETE') {
+      if (isCleared) {
         allResults = allResults.filter(r =>
           !(
             (recordId && String(r.id) === String(recordId)) ||
-            (record.market_name && normDate && r.market_name?.toLowerCase() === record.market_name.toLowerCase() && extractIsoDate(r.result_date) === normDate)
+            (normDate && extractIsoDate(r.result_date) === normDate &&
+              ((record.market_id && r.market_id && String(r.market_id) === String(record.market_id)) ||
+                (recNameLower && r.market_name?.trim().toLowerCase() === recNameLower)))
           )
         );
-        if (normDate && record.market_name) {
-          cachedDateResults.delete(normDate);
-        }
       } else {
         const itemNormalized = {
           id: record.id,
           market_id: record.market_id,
-          market_name: record.market_name,
+          market_name: record.market_name?.trim(),
           result_date: normDate,
           result: resStr,
           result_number: resStr,
@@ -206,8 +265,9 @@ export async function initApp() {
 
         const existingIdx = allResults.findIndex(r =>
           (recordId && String(r.id) === String(recordId)) ||
-          (record.market_id && r.market_id && String(r.market_id) === String(record.market_id) && extractIsoDate(r.result_date) === normDate) ||
-          (r.market_name === record.market_name && extractIsoDate(r.result_date) === normDate)
+          (normDate && extractIsoDate(r.result_date) === normDate &&
+            ((record.market_id && r.market_id && String(r.market_id) === String(record.market_id)) ||
+              (recNameLower && r.market_name?.trim().toLowerCase() === recNameLower)))
         );
 
         if (existingIdx !== -1) {
@@ -215,24 +275,27 @@ export async function initApp() {
         } else {
           allResults.unshift(itemNormalized);
         }
-
-        if (normDate) {
-          let dateMap = cachedDateResults.get(normDate);
-          if (!dateMap) {
-            dateMap = new Map();
-            cachedDateResults.set(normDate, dateMap);
-          }
-          if (record.market_name) {
-            dateMap.set(record.market_name, resStr);
-          }
-        }
       }
 
-      applyFilterAndRender(true);
+      // Sync matching market live fields for today / yesterday
+      const matchedMarket = allMarkets.find(
+        (m) =>
+          (record.market_id && String(m.id) === String(record.market_id)) ||
+          (recNameLower && m.market_name?.trim().toLowerCase() === recNameLower)
+      );
+      if (matchedMarket && normDate === todayIso) {
+        matchedMarket.today_number = isCleared ? 'XX' : resStr;
+        matchedMarket.first_number = isCleared ? 'XX' : resStr;
+      } else if (matchedMarket && normDate === yesterdayIso) {
+        matchedMarket.yesterday_number = isCleared ? '--' : resStr;
+        matchedMarket.second_number = isCleared ? '--' : resStr;
+      }
+
+      cachedDateResults.clear();
+      lastRenderedSnapshot = '';
+      await applyFilterAndRender(true);
       return;
     }
-
-    if (!record) return;
 
     if (eventType === 'INSERT') {
       const idx = allMarkets.findIndex(m => String(m.id) === String(record.id));
@@ -241,12 +304,13 @@ export async function initApp() {
       } else {
         allMarkets.push(record);
       }
+      upsertOrRemoveAllResultsEntry(record.market_name, record.id, todayIso, record.today_number ?? record.first_number, record.draw_time);
+      upsertOrRemoveAllResultsEntry(record.market_name, record.id, yesterdayIso, record.yesterday_number ?? record.second_number, record.draw_time);
       showToast(`⚡ Live: New market "${record.market_name}" added!`, 'info');
 
-      // Check if new declared result
       const newToday = extractResultString(record.today_number !== undefined ? record.today_number : record.first_number);
       if (newToday && newToday !== 'XX' && newToday !== '--') {
-        checkAndNotifyResultUpdate(record.market_name, newToday, record.draw_time, getTodayIsoDateStr());
+        checkAndNotifyResultUpdate(record.market_name, newToday, record.draw_time, todayIso);
       }
     } else if (eventType === 'UPDATE') {
       const idx = allMarkets.findIndex(m => String(m.id) === String(record.id));
@@ -256,24 +320,39 @@ export async function initApp() {
       } else {
         allMarkets.push(record);
       }
+      upsertOrRemoveAllResultsEntry(record.market_name, record.id, todayIso, record.today_number ?? record.first_number, record.draw_time);
+      upsertOrRemoveAllResultsEntry(record.market_name, record.id, yesterdayIso, record.yesterday_number ?? record.second_number, record.draw_time);
       showToast(`⚡ Live: Market "${record.market_name}" updated!`, 'info');
 
-      // Check if new declared result
       const newToday = extractResultString(record.today_number !== undefined ? record.today_number : record.first_number);
       const oldToday = oldMarket ? extractResultString(oldMarket.today_number !== undefined ? oldMarket.today_number : oldMarket.first_number) : null;
       if (newToday && newToday !== 'XX' && newToday !== '--' && (!oldToday || oldToday === 'XX' || oldToday === '--' || oldToday !== newToday)) {
-        checkAndNotifyResultUpdate(record.market_name, newToday, record.draw_time, getTodayIsoDateStr());
+        checkAndNotifyResultUpdate(record.market_name, newToday, record.draw_time, todayIso);
       }
     } else if (eventType === 'DELETE') {
       allMarkets = allMarkets.filter(m => String(m.id) !== String(record.id));
       showToast('⚡ Live: Market removed!', 'info');
     }
 
-    // Re-render affected cards with updated sorting
+    cachedDateResults.clear();
+    lastRenderedSnapshot = '';
     updateKnownMarkets(allMarkets);
-    applyFilterAndRender(true);
+    await applyFilterAndRender(true);
     updateActiveMarketsCount();
   });
+
+  // Sync automatically when returning to tab or window focus
+  let lastFocusSyncAt = 0;
+  const triggerFocusSync = () => {
+    const now = Date.now();
+    if (document.hidden || isLoading || now - lastFocusSyncAt < 2000) return;
+    lastFocusSyncAt = now;
+    loadMarketsData(false);
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') triggerFocusSync();
+  });
+  window.addEventListener('focus', triggerFocusSync);
 
   // Initial data load
   await loadMarketsData(true);
@@ -659,8 +738,8 @@ async function applyFilterAndRender(force = false, shouldAnimate = false) {
       m.yesterday_number,
       m.first_number,
       m.second_number,
-      dateResultsMap ? dateResultsMap.get(m.market_name) : null,
-      prevDateResultsMap ? prevDateResultsMap.get(m.market_name) : null
+      lookupDateMapValue(dateResultsMap, m.market_name) ?? null,
+      lookupDateMapValue(prevDateResultsMap, m.market_name) ?? null
     ])
   });
 
@@ -745,9 +824,10 @@ function renderMarketCards(markets, dateResultsMap, prevDateResultsMap, shouldAn
     const prevUserDateIso = getPreviousIsoDateStr(selectedUserDateIso);
 
     // Result for selectedUserDateIso
+    const mappedToday = lookupDateMapValue(dateResultsMap, market.market_name);
     let todayVal = '--';
-    if (dateResultsMap && dateResultsMap.has(market.market_name)) {
-      todayVal = escapeHtml(formatDisplayNumber(dateResultsMap.get(market.market_name)));
+    if (mappedToday !== undefined) {
+      todayVal = escapeHtml(formatDisplayNumber(mappedToday));
     } else if (isSelectedToday) {
       todayVal = escapeHtml(
         formatTodayDisplayNumber(market.today_number !== undefined ? market.today_number : market.first_number)
@@ -757,9 +837,10 @@ function renderMarketCards(markets, dateResultsMap, prevDateResultsMap, shouldAn
     }
 
     // Result for prevUserDateIso
+    const mappedYest = lookupDateMapValue(prevDateResultsMap, market.market_name);
     let yesterdayVal = '--';
-    if (prevDateResultsMap && prevDateResultsMap.has(market.market_name)) {
-      yesterdayVal = escapeHtml(formatDisplayNumber(prevDateResultsMap.get(market.market_name)));
+    if (mappedYest !== undefined) {
+      yesterdayVal = escapeHtml(formatDisplayNumber(mappedYest));
     } else if (isSelectedToday) {
       yesterdayVal = escapeHtml(
         formatYesterdayDisplayNumber(market.yesterday_number !== undefined ? market.yesterday_number : market.second_number)
@@ -961,16 +1042,18 @@ function updateNewGhaziabadHomeWidget(dateResultsMap, prevDateResultsMap, should
     const todayIso = getTodayIsoDateStr();
     const prevIso = getPreviousIsoDateStr(todayIso);
 
+    const mappedNgToday = lookupDateMapValue(dateResultsMap, ngMarket.market_name);
     let todayVal = '--';
-    if (dateResultsMap && dateResultsMap.has(ngMarket.market_name)) {
-      todayVal = formatDisplayNumber(dateResultsMap.get(ngMarket.market_name));
+    if (mappedNgToday !== undefined) {
+      todayVal = formatDisplayNumber(mappedNgToday);
     } else if (ngMarket.today_number !== undefined && ngMarket.today_number !== null) {
       todayVal = formatTodayDisplayNumber(ngMarket.today_number);
     }
 
+    const mappedNgYest = lookupDateMapValue(prevDateResultsMap, ngMarket.market_name);
     let yestVal = '--';
-    if (prevDateResultsMap && prevDateResultsMap.has(ngMarket.market_name)) {
-      yestVal = formatDisplayNumber(prevDateResultsMap.get(ngMarket.market_name));
+    if (mappedNgYest !== undefined) {
+      yestVal = formatDisplayNumber(mappedNgYest);
     } else if (ngMarket.yesterday_number !== undefined && ngMarket.yesterday_number !== null) {
       yestVal = formatYesterdayDisplayNumber(ngMarket.yesterday_number);
     }
@@ -1350,25 +1433,25 @@ function startAutoShiftTicker() {
   if (autoShiftTickerInterval) return;
 
   async function checkAndRender() {
-    if (!isLoading && allMarkets && allMarkets.length > 0) {
+    if (!isLoading && !document.hidden && navigator.onLine) {
       try {
-        const shifted = await executeAutoShiftIST(allMarkets);
-        if (shifted) {
-          const [freshMarkets, freshResults] = await Promise.all([
-            fetchMarkets(),
-            fetchAllResults()
-          ]);
-          allMarkets = freshMarkets || [];
-          allResults = freshResults || [];
-        }
-      } catch (e) {
-        // ignore
+        const [freshMarkets, freshResults] = await Promise.all([
+          fetchMarkets(),
+          fetchAllResults()
+        ]);
+        allMarkets = freshMarkets || [];
+        allResults = freshResults || [];
+        cachedDateResults.clear();
+        updateKnownMarkets(allMarkets);
+        updateActiveMarketsCount();
+        await applyFilterAndRender(false, false);
+      } catch {
+        // ignore background polling error
       }
-      applyFilterAndRender();
     }
   }
 
-  // Periodically refresh sorting order as 20-min draw thresholds pass and evaluate daily shifts
+  // Periodically sync fresh results every 15s when tab is active
   autoShiftTickerInterval = setInterval(checkAndRender, 15000);
 }
 

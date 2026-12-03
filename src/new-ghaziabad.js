@@ -579,7 +579,7 @@ function setupEvents() {
 }
 
 // Data Loader
-async function loadData() {
+async function loadData(shouldAnimate = false) {
   try {
     const [markets, results] = await Promise.all([
       fetchMarkets(),
@@ -597,11 +597,37 @@ async function loadData() {
 
     updateKnownMarkets(allMarkets);
     populateMonthDropdown();
-    renderAllSections(true);
-    setServerStatus('online');
+    renderAllSections(shouldAnimate);
   } catch (err) {
     console.error('Error loading New Ghaziabad data:', err);
     showToast('Failed to load live database data.', 'error');
+  }
+}
+
+function upsertOrRemoveNgResult(dateIso, rawVal, marketName = 'New Ghaziabad', marketId = null, drawTime = null) {
+  if (!dateIso) return;
+  const resStr = extractResultString(rawVal);
+  const isCleared = !resStr || resStr === 'XX' || resStr === '--';
+
+  if (isCleared) {
+    ngResults = ngResults.filter((r) => extractIsoDate(r.result_date) !== dateIso);
+    return;
+  }
+
+  const idx = ngResults.findIndex((r) => extractIsoDate(r.result_date) === dateIso);
+  const item = {
+    id: idx !== -1 ? ngResults[idx].id : `ng-live-${dateIso}`,
+    market_id: marketId || (idx !== -1 ? ngResults[idx].market_id : null),
+    market_name: marketName,
+    result_date: dateIso,
+    result: resStr,
+    result_number: resStr,
+    draw_time: drawTime || (idx !== -1 ? ngResults[idx].draw_time : null)
+  };
+  if (idx !== -1) {
+    ngResults[idx] = { ...ngResults[idx], ...item };
+  } else {
+    ngResults.unshift(item);
   }
 }
 
@@ -610,35 +636,42 @@ function setupRealtime() {
   onRealtimeChange(async (payload) => {
     const { eventType, record, table } = payload || {};
 
-    if (!record) {
-      await loadData();
+    if (!record || eventType === 'SYNC') {
+      await loadData(false);
       return;
     }
+
+    const todayIso = getTodayIsoDateStr();
+    const yestIso = getPreviousIsoDateStr(todayIso);
 
     if (table === 'results' && isNewGhaziabadMarket(record.market_name)) {
       if (eventType === 'DELETE') {
         ngMarket = null;
       } else {
         ngMarket = record;
+        upsertOrRemoveNgResult(todayIso, record.today_number ?? record.first_number, record.market_name, record.id, record.draw_time);
+        upsertOrRemoveNgResult(yestIso, record.yesterday_number ?? record.second_number, record.market_name, record.id, record.draw_time);
         const todayStr = extractResultString(record.today_number);
         if (todayStr && todayStr !== 'XX' && todayStr !== '--') {
-          checkAndNotifyResultUpdate(record.market_name || 'New Ghaziabad', todayStr, record.draw_time, getTodayIsoDateStr());
+          checkAndNotifyResultUpdate(record.market_name || 'New Ghaziabad', todayStr, record.draw_time, todayIso);
         }
       }
-      renderAllSections();
+      renderAllSections(false);
       showToast('⚡ Live update: New Ghaziabad result updated!', 'success');
       return;
     }
 
     if ((table === 'all_results' || table === 'daily_results') && isNewGhaziabadMarket(record.market_name)) {
       const normDate = extractIsoDate(record.result_date);
-      if (eventType === 'DELETE') {
+      const rawRes = (record.result !== undefined && record.result !== null) ? record.result : record.result_number;
+      const resStr = extractResultString(rawRes);
+      const isCleared = eventType === 'DELETE' || !resStr || resStr === 'XX' || resStr === '--';
+
+      if (isCleared) {
         ngResults = ngResults.filter(r =>
           !((record.id && String(r.id) === String(record.id)) || (normDate && extractIsoDate(r.result_date) === normDate))
         );
-      } else {
-        const rawRes = (record.result !== undefined && record.result !== null) ? record.result : record.result_number;
-        const resStr = extractResultString(rawRes) || 'XX';
+      } else if (normDate) {
         const item = {
           ...record,
           result_date: normDate,
@@ -652,14 +685,40 @@ function setupRealtime() {
           ngResults.unshift(item);
         }
 
-        if (resStr && resStr !== 'XX' && resStr !== '--') {
+        if (normDate === todayIso) {
           checkAndNotifyResultUpdate(record.market_name || 'New Ghaziabad', resStr, ngMarket?.draw_time, normDate);
         }
       }
-      renderAllSections();
+
+      if (ngMarket && normDate === todayIso) {
+        ngMarket.today_number = isCleared ? 'XX' : resStr;
+        ngMarket.first_number = isCleared ? 'XX' : resStr;
+      } else if (ngMarket && normDate === yestIso) {
+        ngMarket.yesterday_number = isCleared ? '--' : resStr;
+        ngMarket.second_number = isCleared ? '--' : resStr;
+      }
+
+      renderAllSections(false);
       showToast('⚡ Live update: New Ghaziabad result updated!', 'success');
     }
   });
+
+  let lastNgFocusSyncAt = 0;
+  const triggerNgFocusSync = () => {
+    const now = Date.now();
+    if (document.hidden || !navigator.onLine || now - lastNgFocusSyncAt < 2000) return;
+    lastNgFocusSyncAt = now;
+    loadData(false);
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') triggerNgFocusSync();
+  });
+  window.addEventListener('focus', triggerNgFocusSync);
+  setInterval(() => {
+    if (!document.hidden && navigator.onLine) {
+      loadData(false);
+    }
+  }, 15000);
 }
 
 let ngInitialized = false;
@@ -675,7 +734,7 @@ export async function initNewGhaziabadPage() {
   });
   setupEvents();
   setupRealtime();
-  await loadData();
+  await loadData(true);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
