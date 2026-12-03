@@ -16,7 +16,6 @@ const OWNER_EMAIL = (process.env.ADMIN_EMAIL || 'abhinavkhurana2013@gmail.com').
 const DATA_DIR = path.resolve(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'results-db.json');
 const AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
-const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session-secret');
 const SESSION_COOKIE_NAME = 'ng_admin_session';
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -186,21 +185,14 @@ function atomicWriteJson(filePath: string, data: unknown, mode = 0o600) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function getOrCreateSessionSecret(): string {
+function getSessionSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
     return process.env.SESSION_SECRET.trim();
   }
-  ensureDataDir();
-  if (fs.existsSync(SESSION_SECRET_FILE)) {
-    const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
-    if (existing.length >= 32) return existing;
-  }
-  const secret = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(SESSION_SECRET_FILE, secret, { encoding: 'utf8', mode: 0o600 });
-  return secret;
+  return crypto.randomBytes(32).toString('hex');
 }
 
-const SESSION_SECRET = getOrCreateSessionSecret();
+const SESSION_SECRET = getSessionSecret();
 
 function readDb(): ResultsDatabase {
   ensureDataDir();
@@ -535,16 +527,17 @@ function parseCookies(req: Request): Record<string, string> {
   return out;
 }
 
-function getRequestSession(req: Request): { email: string } | null {
+function getRequestSession(req: Request): { email: string; authType: 'bearer' | 'cookie' } | null {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     const bearerToken = authHeader.slice(7).trim();
     const verified = verifySessionToken(bearerToken);
-    if (verified) return verified;
+    if (verified) return { ...verified, authType: 'bearer' };
   }
   const cookies = parseCookies(req);
   if (cookies[SESSION_COOKIE_NAME]) {
-    return verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+    const verified = verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+    if (verified) return { ...verified, authType: 'cookie' };
   }
   return null;
 }
@@ -558,7 +551,7 @@ function setSessionCookie(req: Request, res: Response, token: string) {
     'HttpOnly'
   ];
   if (isHttps) {
-    parts.push('SameSite=None', 'Secure');
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
   } else {
     parts.push('SameSite=Lax');
   }
@@ -569,17 +562,43 @@ function clearSessionCookie(req: Request, res: Response) {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'Max-Age=0', 'HttpOnly'];
   if (isHttps) {
-    parts.push('SameSite=None', 'Secure');
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
   } else {
     parts.push('SameSite=Lax');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
+function hasValidCsrfOriginOrHeader(req: Request): boolean {
+  const xrw = req.headers['x-requested-with'];
+  if (typeof xrw === 'string' && xrw.trim().length > 0) {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  if (typeof origin === 'string' && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
   const session = getRequestSession(req);
   if (!session) {
-    res.status(401).json({ error: 'Unauthorized: Owner sign-in required.' });
+    res.status(401).json({ error: 'Unauthorized: Password required.' });
+    return;
+  }
+  if (
+    session.authType === 'cookie' &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase()) &&
+    !hasValidCsrfOriginOrHeader(req)
+  ) {
+    res.status(403).json({ error: 'Forbidden: Invalid request origin.' });
     return;
   }
   next();
@@ -616,7 +635,6 @@ async function startServer() {
     if (
       lower.includes('admin-auth.json') ||
       lower.includes('results-db.json') ||
-      lower.includes('.session-secret') ||
       lower === '/server.ts'
     ) {
       res.status(404).send('Not Found');
@@ -837,18 +855,13 @@ async function startServer() {
 
   app.post('/api/admin/setup', (req, res) => {
     if (isAuthConfigured()) {
-      res.status(403).json({ error: 'Owner account is already activated. Please sign in.' });
+      res.status(403).json({ error: 'Admin password is already set. Please enter your password to unlock.' });
       return;
     }
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
 
-    if (!email || email !== OWNER_EMAIL) {
-      res.status(403).json({ error: 'Only the authorized website owner email can activate this page.' });
-      return;
-    }
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
       return;
     }
 
@@ -880,32 +893,29 @@ async function startServer() {
     }
 
     if (!isAuthConfigured()) {
-      res.status(400).json({ error: 'Owner account setup is required first.' });
+      res.status(400).json({ error: 'Admin password setup is required first.' });
       return;
     }
 
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
 
-    if (!email || !password) {
+    if (!password) {
       recordFailedLogin(ip);
-      res.status(401).json({ error: 'Invalid email or password.' });
+      res.status(401).json({ error: 'Please enter your password.' });
       return;
     }
 
-    let valid = email === OWNER_EMAIL;
-    if (valid) {
-      if (isEnvPasswordConfigured()) {
-        valid = verifyEnvPassword(password, process.env.ADMIN_PASSWORD!.trim());
-      } else {
-        const stored = readStoredAdminAuth();
-        valid = Boolean(stored && verifyPasswordHash(password, stored.salt, stored.passwordHash));
-      }
+    let valid = false;
+    if (isEnvPasswordConfigured()) {
+      valid = verifyEnvPassword(password, process.env.ADMIN_PASSWORD!.trim());
+    } else {
+      const stored = readStoredAdminAuth();
+      valid = Boolean(stored && verifyPasswordHash(password, stored.salt, stored.passwordHash));
     }
 
     if (!valid) {
       recordFailedLogin(ip);
-      res.status(401).json({ error: 'Invalid owner credentials.' });
+      res.status(401).json({ error: 'Incorrect password.' });
       return;
     }
 
@@ -925,10 +935,10 @@ async function startServer() {
       res.status(400).json({ error: 'Admin password is managed by server environment variable.' });
       return;
     }
-    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
-    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-    if (newPassword.length < 8 || newPassword.length > 128) {
-      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
       return;
     }
     const stored = readStoredAdminAuth();

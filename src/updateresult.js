@@ -40,16 +40,6 @@ let editingMarketId = null;
 let pendingDeleteMarket = null;
 let isEnvManaged = false;
 
-function escapeHtml(str) {
-  if (str === null || str === undefined) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
 function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   if (!container) return;
@@ -501,13 +491,23 @@ function renderPresetsList() {
     btn.type = 'button';
     btn.className =
       'w-full p-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 flex items-center justify-between text-left transition-colors cursor-pointer';
-    btn.innerHTML = `
-      <div>
-        <div class="text-sm font-bold text-white">${escapeHtml(p.name)}</div>
-        <div class="text-xs text-slate-400 font-mono">${escapeHtml(p.time)}</div>
-      </div>
-      <span class="text-xs font-black text-amber-400 uppercase">Use</span>
-    `;
+
+    const infoDiv = document.createElement('div');
+    const nameDiv = document.createElement('div');
+    nameDiv.className = 'text-sm font-bold text-white';
+    nameDiv.textContent = p.name;
+    const timeDiv = document.createElement('div');
+    timeDiv.className = 'text-xs text-slate-400 font-mono';
+    timeDiv.textContent = p.time;
+    infoDiv.appendChild(nameDiv);
+    infoDiv.appendChild(timeDiv);
+
+    const actionSpan = document.createElement('span');
+    actionSpan.className = 'text-xs font-black text-amber-400 uppercase';
+    actionSpan.textContent = 'Use';
+
+    btn.appendChild(infoDiv);
+    btn.appendChild(actionSpan);
     btn.addEventListener('click', () => {
       document.getElementById('market-name-input').value = p.name;
       document.getElementById('market-time-input').value = p.time;
@@ -690,26 +690,37 @@ async function enterAuthenticatedWorkspace(email) {
 }
 
 function attachAuthListeners() {
+  document.querySelectorAll('.toggle-pwd-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-toggle-pwd');
+      const input = targetId ? document.getElementById(targetId) : null;
+      if (!input) return;
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      btn.textContent = isHidden ? 'Hide' : 'Show';
+    });
+  });
+
   document.getElementById('owner-setup-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const errBox = document.getElementById('setup-error-box');
     const btn = document.getElementById('setup-submit-btn');
     errBox.classList.add('hidden');
 
-    const email = document.getElementById('setup-email-input').value.trim();
-    const pwd = document.getElementById('setup-password-input').value;
-    const confirmPwd = document.getElementById('setup-password-confirm').value;
+    const pwdInput = document.getElementById('setup-password-input');
+    const pwd = pwdInput.value.trim();
 
-    if (pwd !== confirmPwd) {
-      errBox.textContent = 'Passwords do not match.';
+    if (pwd.length < 6) {
+      errBox.textContent = 'Password must be at least 6 characters.';
       errBox.classList.remove('hidden');
       return;
     }
 
     btn.disabled = true;
     try {
-      const res = await setupOwnerAccount(email, pwd);
-      showToast('Owner access activated!', 'success');
+      const res = await setupOwnerAccount(pwd);
+      pwdInput.value = '';
+      showToast('Admin password saved and panel unlocked!', 'success');
       await enterAuthenticatedWorkspace(res.email);
     } catch (err) {
       errBox.textContent = err.message || 'Activation failed.';
@@ -725,16 +736,17 @@ function attachAuthListeners() {
     const btn = document.getElementById('login-submit-btn');
     errBox.classList.add('hidden');
 
-    const email = document.getElementById('login-email-input').value.trim();
-    const pwd = document.getElementById('login-password-input').value;
+    const pwdInput = document.getElementById('login-password-input');
+    const pwd = pwdInput.value.trim();
 
     btn.disabled = true;
     try {
-      const res = await loginAdmin(email, pwd);
-      showToast('Signed in!', 'success');
+      const res = await loginAdmin(pwd);
+      pwdInput.value = '';
+      showToast('Unlocked!', 'success');
       await enterAuthenticatedWorkspace(res.email);
     } catch (err) {
-      errBox.textContent = err.message || 'Sign in failed.';
+      errBox.textContent = err.message || 'Incorrect password.';
       errBox.classList.remove('hidden');
     } finally {
       btn.disabled = false;

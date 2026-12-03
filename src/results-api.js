@@ -5,7 +5,7 @@
 
 export const DB_START_DATE = '2026-08-10';
 
-const ADMIN_TOKEN_SESSION_KEY = 'ng_admin_token';
+let inMemoryAdminToken = '';
 
 let currentServerStatus = 'online'; // 'online' | 'reconnecting' | 'offline'
 let serverStatusListeners = [];
@@ -463,29 +463,18 @@ export async function executeAutoShiftIST() {
 // ======================================================
 
 function getStoredAdminToken() {
-  try {
-    return sessionStorage.getItem(ADMIN_TOKEN_SESSION_KEY) || '';
-  } catch {
-    return '';
-  }
+  return inMemoryAdminToken || '';
 }
 
 function setStoredAdminToken(token) {
-  try {
-    if (token) {
-      sessionStorage.setItem(ADMIN_TOKEN_SESSION_KEY, token);
-    } else {
-      sessionStorage.removeItem(ADMIN_TOKEN_SESSION_KEY);
-    }
-  } catch {
-    // ignore storage restriction
-  }
+  inMemoryAdminToken = token ? String(token) : '';
 }
 
 async function adminFetch(url, options = {}) {
   const token = getStoredAdminToken();
   const headers = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
     ...(options.headers || {})
   };
   if (token) {
@@ -515,19 +504,19 @@ export async function getAdminAuthStatus() {
   return adminFetch('/api/admin/auth-status', { method: 'GET' });
 }
 
-export async function setupOwnerAccount(email, password) {
+export async function setupOwnerAccount(password) {
   const data = await adminFetch('/api/admin/setup', {
     method: 'POST',
-    body: JSON.stringify({ email, password })
+    body: JSON.stringify({ password })
   });
   if (data.token) setStoredAdminToken(data.token);
   return data;
 }
 
-export async function loginAdmin(email, password) {
+export async function loginAdmin(password) {
   const data = await adminFetch('/api/admin/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password })
+    body: JSON.stringify({ password })
   });
   if (data.token) setStoredAdminToken(data.token);
   return data;

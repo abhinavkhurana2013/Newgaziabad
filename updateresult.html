@@ -18,108 +18,92 @@
       </div>
     </div>
 
-    <!-- FIRST-TIME OWNER ACTIVATION GATE -->
+    <!-- FIRST-TIME PASSWORD SETUP GATE -->
     <main id="owner-setup-screen" class="hidden flex-1 flex items-center justify-center p-4 sm:p-6">
       <div class="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 sm:p-8 space-y-6">
         <div class="space-y-2 text-center">
           <div class="w-12 h-12 rounded-2xl bg-amber-400 text-slate-950 font-black text-xl flex items-center justify-center mx-auto shadow-md">
             🔐
           </div>
-          <h1 class="text-xl font-black text-amber-400 uppercase tracking-wide">Owner Access Activation</h1>
+          <h1 class="text-xl font-black text-amber-400 uppercase tracking-wide">Set Update Result Password</h1>
           <p class="text-xs text-slate-400 leading-relaxed">
-            First-time setup. Verify your authorized owner email and choose a private password to lock this result panel exclusively to you.
+            First-time setup. Enter your admin password to lock and unlock the Result Update panel.
           </p>
         </div>
 
         <form id="owner-setup-form" class="space-y-4">
           <div id="setup-error-box" class="hidden p-3 rounded-xl bg-rose-950/80 border border-rose-700 text-rose-200 text-xs font-bold"></div>
           <div>
-            <label for="setup-email-input" class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Owner Email</label>
-            <input
-              id="setup-email-input"
-              type="email"
-              required
-              autocomplete="email"
-              placeholder="Enter authorized owner email"
-              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-sm text-white placeholder-slate-500"
-            />
-          </div>
-          <div>
-            <label for="setup-password-input" class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Create Password (min 8 chars)</label>
-            <input
-              id="setup-password-input"
-              type="password"
-              required
-              minlength="8"
-              autocomplete="new-password"
-              placeholder="Create a strong password"
-              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-sm text-white placeholder-slate-500"
-            />
-          </div>
-          <div>
-            <label for="setup-password-confirm" class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Confirm Password</label>
-            <input
-              id="setup-password-confirm"
-              type="password"
-              required
-              minlength="8"
-              autocomplete="new-password"
-              placeholder="Re-enter password"
-              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-sm text-white placeholder-slate-500"
-            />
+            <label for="setup-password-input" class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Enter Password</label>
+            <div class="relative">
+              <input
+                id="setup-password-input"
+                type="password"
+                required
+                minlength="6"
+                autocomplete="new-password"
+                placeholder="Enter password"
+                class="w-full px-3.5 py-3 pr-16 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-sm font-mono tracking-wider text-white placeholder-slate-500"
+              />
+              <button
+                type="button"
+                data-toggle-pwd="setup-password-input"
+                class="toggle-pwd-btn absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold uppercase text-slate-400 hover:text-amber-300 px-2 py-1 rounded cursor-pointer"
+              >
+                Show
+              </button>
+            </div>
           </div>
           <button
             id="setup-submit-btn"
             type="submit"
             class="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm uppercase tracking-wider transition-all cursor-pointer shadow-lg active:scale-[0.99]"
           >
-            Activate Owner Access
+            Unlock Update Result Panel
           </button>
         </form>
       </div>
     </main>
 
-    <!-- OWNER SIGN IN GATE -->
+    <!-- PASSWORD UNLOCK GATE -->
     <main id="owner-login-screen" class="hidden flex-1 flex items-center justify-center p-4 sm:p-6">
       <div class="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 sm:p-8 space-y-6">
         <div class="space-y-2 text-center">
           <div class="w-12 h-12 rounded-2xl bg-amber-400 text-slate-950 font-black text-xl flex items-center justify-center mx-auto shadow-md">
             🔒
           </div>
-          <h1 class="text-xl font-black text-amber-400 uppercase tracking-wide">Private Result Update</h1>
-          <p class="text-xs text-slate-400">Restricted to authorized website owner only.</p>
+          <h1 class="text-xl font-black text-amber-400 uppercase tracking-wide">Update Result Access</h1>
+          <p class="text-xs text-slate-400">Enter the admin password to update live market results.</p>
         </div>
 
         <form id="owner-login-form" class="space-y-4">
           <div id="login-error-box" class="hidden p-3 rounded-xl bg-rose-950/80 border border-rose-700 text-rose-200 text-xs font-bold"></div>
           <div>
-            <label for="login-email-input" class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Owner Email</label>
-            <input
-              id="login-email-input"
-              type="email"
-              required
-              autocomplete="email"
-              placeholder="Enter owner email"
-              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-sm text-white placeholder-slate-500"
-            />
-          </div>
-          <div>
-            <label for="login-password-input" class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Password</label>
-            <input
-              id="login-password-input"
-              type="password"
-              required
-              autocomplete="current-password"
-              placeholder="Enter admin password"
-              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-sm text-white placeholder-slate-500"
-            />
+            <label for="login-password-input" class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">Enter Password</label>
+            <div class="relative">
+              <input
+                id="login-password-input"
+                type="password"
+                required
+                autocomplete="current-password"
+                placeholder="Enter password"
+                class="w-full px-3.5 py-3 pr-16 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 focus:outline-none text-sm font-mono tracking-wider text-white placeholder-slate-500"
+              />
+              <button
+                type="button"
+                data-toggle-pwd="login-password-input"
+                class="toggle-pwd-btn absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold uppercase text-slate-400 hover:text-amber-300 px-2 py-1 rounded cursor-pointer"
+              >
+                Show
+              </button>
+            </div>
           </div>
           <button
             id="login-submit-btn"
             type="submit"
             class="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm uppercase tracking-wider transition-all cursor-pointer shadow-lg active:scale-[0.99]"
           >
-            Sign In to Update Results
+            Unlock Result Panel
           </button>
         </form>
       </div>
@@ -418,8 +402,8 @@
             <input id="current-pwd-input" type="password" required class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
           </div>
           <div>
-            <label for="new-pwd-input" class="block text-[11px] font-bold uppercase text-slate-400 mb-1">New Password (min 8 chars)</label>
-            <input id="new-pwd-input" type="password" required minlength="8" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
+            <label for="new-pwd-input" class="block text-[11px] font-bold uppercase text-slate-400 mb-1">New Password (min 6 chars)</label>
+            <input id="new-pwd-input" type="password" required minlength="6" class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white" />
           </div>
           <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase cursor-pointer">
             Update Password
