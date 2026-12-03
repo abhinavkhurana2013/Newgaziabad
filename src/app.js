@@ -734,6 +734,10 @@ async function applyFilterAndRender(force = false, shouldAnimate = false) {
     order: displayMarkets.map(m => m.id),
     res: displayMarkets.map(m => [
       m.id,
+      m.market_name,
+      m.draw_time,
+      m.status,
+      Boolean(m.highlighted_yellow || m.highlight_yellow || m.is_highlighted),
       m.today_number,
       m.yesterday_number,
       m.first_number,
