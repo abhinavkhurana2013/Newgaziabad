@@ -488,7 +488,8 @@ async function adminFetch(url, options = {}) {
     cache: 'no-store'
   });
 
-  const data = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
     if (res.status === 401) {
       setStoredAdminToken('');
@@ -497,11 +498,30 @@ async function adminFetch(url, options = {}) {
     err.status = res.status;
     throw err;
   }
+  if (!contentType.includes('application/json')) {
+    const err = new Error('Backend API did not return JSON.');
+    err.status = 404;
+    throw err;
+  }
   return data;
 }
 
 export async function getAdminAuthStatus() {
-  return adminFetch('/api/admin/auth-status', { method: 'GET' });
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await adminFetch('/api/admin/auth-status', { method: 'GET' });
+    } catch (err) {
+      lastErr = err;
+      if (err && err.status === 404) {
+        throw err;
+      }
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastErr || new Error('Unable to reach server');
 }
 
 export async function setupOwnerAccount(password) {

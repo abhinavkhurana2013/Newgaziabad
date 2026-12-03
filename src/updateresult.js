@@ -770,6 +770,14 @@ async function initUpdateresultPage() {
     }
   } catch (err) {
     showScreen('owner-login-screen');
+    const errBox = document.getElementById('login-error-box');
+    if (errBox) {
+      errBox.textContent =
+        err?.status === 404
+          ? 'Result server API (/api) was not found on this host. Please redeploy or open the full-stack server URL.'
+          : 'Server is still starting up. Wait a few seconds and refresh, or try unlocking again.';
+      errBox.classList.remove('hidden');
+    }
     showToast('Unable to verify session with server.', 'error');
   }
 }

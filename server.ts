@@ -2,6 +2,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -10,10 +11,41 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 const DB_START_DATE = '2026-08-10';
 const OWNER_EMAIL = (process.env.ADMIN_EMAIL || 'abhinavkhurana2013@gmail.com').trim().toLowerCase();
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const BUNDLED_DATA_DIR = path.resolve(__dirname, 'data');
+
+function resolveWritableDataDir(): string {
+  if (!IS_VERCEL) {
+    try {
+      if (!fs.existsSync(BUNDLED_DATA_DIR)) {
+        fs.mkdirSync(BUNDLED_DATA_DIR, { recursive: true, mode: 0o700 });
+      }
+      fs.accessSync(BUNDLED_DATA_DIR, fs.constants.W_OK);
+      return BUNDLED_DATA_DIR;
+    } catch {
+      // Fallback below if bundled directory is read-only
+    }
+  }
+  const tmpDir = path.join(os.tmpdir(), 'ng-results-data');
+  if (!fs.existsSync(tmpDir)) {
+    fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+  }
+  const tmpDb = path.join(tmpDir, 'results-db.json');
+  const bundledDb = path.join(BUNDLED_DATA_DIR, 'results-db.json');
+  if (!fs.existsSync(tmpDb) && fs.existsSync(bundledDb)) {
+    try {
+      fs.copyFileSync(bundledDb, tmpDb);
+    } catch {
+      // Ignore copy error
+    }
+  }
+  return tmpDir;
+}
+
+const DATA_DIR = resolveWritableDataDir();
 const DB_FILE = path.join(DATA_DIR, 'results-db.json');
 const AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
 const SESSION_COOKIE_NAME = 'ng_admin_session';
@@ -608,13 +640,10 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
 // EXPRESS APP & ROUTES
 // ======================================================
 
-async function startServer() {
+export async function createServerApp() {
   ensureDataDir();
   readDb();
   await runAutoShiftISTIfNeeded();
-  setInterval(() => {
-    runAutoShiftISTIfNeeded().catch((e) => console.error('[IST AutoShift Error]:', e));
-  }, 60 * 1000);
 
   const app = express();
   app.set('trust proxy', 1);
@@ -1249,75 +1278,88 @@ async function startServer() {
 
   // ---------------- HTML & VITE ROUTING ----------------
 
-  if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'mpa'
-    });
+  if (!IS_VERCEL) {
+    if (!IS_PROD) {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'mpa'
+      });
 
-    // Clean URL rewrites before Vite serves HTML files
-    app.use((req, _res, next) => {
-      const rawUrl = req.url || '';
-      const pathOnly = rawUrl.split('?')[0];
-      if (
-        pathOnly &&
-        pathOnly !== '/' &&
-        pathOnly !== '/index.html' &&
-        !pathOnly.startsWith('/api') &&
-        !pathOnly.startsWith('/src') &&
-        !pathOnly.startsWith('/@') &&
-        !pathOnly.startsWith('/node_modules') &&
-        !pathOnly.startsWith('/assets') &&
-        !pathOnly.startsWith('/public') &&
-        !pathOnly.includes('.')
-      ) {
-        const query = rawUrl.includes('?') ? rawUrl.substring(rawUrl.indexOf('?')) : '';
-        const slugFile = pathOnly.replace(/^\/+/, '').replace(/\/+$/, '') + '.html';
-        const targetHtmlFile = path.resolve(__dirname, slugFile);
-        if (fs.existsSync(targetHtmlFile)) {
-          req.url = `/${slugFile}${query}`;
-        } else {
-          req.url = `/chart.html${query}`;
+      // Clean URL rewrites before Vite serves HTML files
+      app.use((req, _res, next) => {
+        const rawUrl = req.url || '';
+        const pathOnly = rawUrl.split('?')[0];
+        if (
+          pathOnly &&
+          pathOnly !== '/' &&
+          pathOnly !== '/index.html' &&
+          !pathOnly.startsWith('/api') &&
+          !pathOnly.startsWith('/src') &&
+          !pathOnly.startsWith('/@') &&
+          !pathOnly.startsWith('/node_modules') &&
+          !pathOnly.startsWith('/assets') &&
+          !pathOnly.startsWith('/public') &&
+          !pathOnly.includes('.')
+        ) {
+          const query = rawUrl.includes('?') ? rawUrl.substring(rawUrl.indexOf('?')) : '';
+          const slugFile = pathOnly.replace(/^\/+/, '').replace(/\/+$/, '') + '.html';
+          const targetHtmlFile = path.resolve(__dirname, slugFile);
+          if (fs.existsSync(targetHtmlFile)) {
+            req.url = `/${slugFile}${query}`;
+          } else {
+            req.url = `/chart.html${query}`;
+          }
         }
-      }
-      next();
-    });
+        next();
+      });
 
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (req, res) => {
-      if (req.path.startsWith('/api/') || req.path === '/api') {
-        res.status(404).json({ error: 'API endpoint not found.' });
-        return;
-      }
-      const pathOnly = req.path.replace(/^\/+/, '').replace(/\/+$/, '');
-      if (!pathOnly) {
-        res.sendFile(path.join(distDir, 'index.html'));
-        return;
-      }
-      const exactFile = path.join(distDir, pathOnly);
-      if (fs.existsSync(exactFile) && fs.statSync(exactFile).isFile()) {
-        res.sendFile(exactFile);
-        return;
-      }
-      const htmlFile = path.join(distDir, `${pathOnly}.html`);
-      if (fs.existsSync(htmlFile)) {
-        res.sendFile(htmlFile);
-        return;
-      }
-      res.sendFile(path.join(distDir, 'chart.html'));
-    });
+      app.use(vite.middlewares);
+    } else {
+      const distDir = path.resolve(__dirname, 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (req, res) => {
+        if (req.path.startsWith('/api/') || req.path === '/api') {
+          res.status(404).json({ error: 'API endpoint not found.' });
+          return;
+        }
+        const pathOnly = req.path.replace(/^\/+/, '').replace(/\/+$/, '');
+        if (!pathOnly) {
+          res.sendFile(path.join(distDir, 'index.html'));
+          return;
+        }
+        const exactFile = path.join(distDir, pathOnly);
+        if (fs.existsSync(exactFile) && fs.statSync(exactFile).isFile()) {
+          res.sendFile(exactFile);
+          return;
+        }
+        const htmlFile = path.join(distDir, `${pathOnly}.html`);
+        if (fs.existsSync(htmlFile)) {
+          res.sendFile(htmlFile);
+          return;
+        }
+        res.sendFile(path.join(distDir, 'chart.html'));
+      });
+    }
   }
+
+  return app;
+}
+
+async function startServer() {
+  const app = await createServerApp();
+  setInterval(() => {
+    runAutoShiftISTIfNeeded().catch((e) => console.error('[IST AutoShift Error]:', e));
+  }, 60 * 1000);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NEW GAZIABAD RESULTS server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!IS_VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
