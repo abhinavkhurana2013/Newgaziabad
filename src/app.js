@@ -128,11 +128,15 @@ function setupUserDatePicker() {
   }
 }
 
+let appInitialized = false;
+
 document.addEventListener('DOMContentLoaded', () => {
   initApp();
 });
 
 export async function initApp() {
+  if (appInitialized) return;
+  appInitialized = true;
   // Ensure dark class is removed if leftover
   document.documentElement.classList.remove('dark');
   setupNavigation();
@@ -335,7 +339,6 @@ async function loadMarketsData(showLoader = true) {
     updateActiveMarketsCount();
     startFooterClock();
     startAutoShiftTicker();
-    setServerStatus('online');
   } catch (err) {
     console.error('Failed to load markets:', err);
     isLoading = false;

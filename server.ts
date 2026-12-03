@@ -316,6 +316,23 @@ function upsertDailyResultInDb(
 
 async function runAutoShiftISTIfNeeded(): Promise<boolean> {
   const { istDateStr, prevIstDateStr, istMinutes } = getISTDateTime();
+  const currentDb = readDb();
+
+  const needsAnyShift = currentDb.markets.some((m) => {
+    const nameLower = (m.market_name || '').toLowerCase();
+    const isGali = nameLower.includes('gali');
+    const isDisawer =
+      nameLower.includes('disawer') || nameLower.includes('desawar') || nameLower.includes('deshawar');
+    let targetShiftMinutes = 0;
+    if (isGali) targetShiftMinutes = 60;
+    else if (isDisawer) targetShiftMinutes = 21;
+    const lastShifted = formatShiftedDate(m.last_shifted_date);
+    return istMinutes >= targetShiftMinutes && lastShifted !== istDateStr;
+  });
+
+  if (!needsAnyShift) {
+    return false;
+  }
 
   const shiftedRecords = await withDbWrite((db) => {
     const changed: MarketRecord[] = [];
@@ -642,139 +659,159 @@ async function startServer() {
   });
 
   app.get('/api/markets', async (_req, res) => {
-    await runAutoShiftISTIfNeeded();
-    const db = readDb();
-    const sorted = [...db.markets]
-      .sort((a, b) => parseTimeToMinutes(a.draw_time) - parseTimeToMinutes(b.draw_time))
-      .map(normalizeMarketForApi);
-    res.json({ markets: sorted });
+    try {
+      await runAutoShiftISTIfNeeded();
+      const db = readDb();
+      const sorted = [...db.markets]
+        .sort((a, b) => parseTimeToMinutes(a.draw_time) - parseTimeToMinutes(b.draw_time))
+        .map(normalizeMarketForApi);
+      res.json({ markets: sorted });
+    } catch (err) {
+      console.error('[API /api/markets error]:', err);
+      res.status(500).json({ error: 'Failed to load markets.' });
+    }
   });
 
   app.get('/api/results', async (_req, res) => {
-    await runAutoShiftISTIfNeeded();
-    const db = readDb();
-    const { istDateStr, prevIstDateStr } = getISTDateTime();
-    const mergedMap = new Map<string, DailyResultRecord>();
+    try {
+      await runAutoShiftISTIfNeeded();
+      const db = readDb();
+      const { istDateStr, prevIstDateStr } = getISTDateTime();
+      const mergedMap = new Map<string, DailyResultRecord>();
 
-    for (const item of db.dailyResults) {
-      const normDate = extractIsoDate(item.result_date);
-      if (!normDate || normDate < DB_START_DATE || !item.market_name || !item.result) continue;
-      const key = `${item.market_name.trim().toLowerCase()}|${normDate}`;
-      mergedMap.set(key, {
-        ...item,
-        market_name: item.market_name.trim(),
-        result_date: normDate,
-        result: String(item.result),
-        result_number: String(item.result_number || item.result)
-      });
-    }
+      for (const item of db.dailyResults) {
+        const normDate = extractIsoDate(item.result_date);
+        if (!normDate || normDate < DB_START_DATE || !item.market_name || !item.result) continue;
+        const key = `${item.market_name.trim().toLowerCase()}|${normDate}`;
+        mergedMap.set(key, {
+          ...item,
+          market_name: item.market_name.trim(),
+          result_date: normDate,
+          result: String(item.result),
+          result_number: String(item.result_number || item.result)
+        });
+      }
 
-    // Merge current live market numbers for today/yesterday so charts & grids match home page
-    for (const m of db.markets) {
-      const todayRes = m.today_number ? String(m.today_number) : null;
-      const yestRes = m.yesterday_number ? String(m.yesterday_number) : null;
+      // Merge current live market numbers for today/yesterday so charts & grids match home page
+      for (const m of db.markets) {
+        const todayRes = m.today_number ? String(m.today_number) : null;
+        const yestRes = m.yesterday_number ? String(m.yesterday_number) : null;
 
-      if (m.market_name && todayRes && todayRes !== 'XX' && todayRes !== '--') {
-        const keyToday = `${m.market_name.trim().toLowerCase()}|${istDateStr}`;
-        if (!mergedMap.has(keyToday)) {
-          mergedMap.set(keyToday, {
-            id: `live-today-${m.id}`,
-            market_id: m.id,
-            market_name: m.market_name.trim(),
-            result_date: istDateStr,
-            result: todayRes,
-            result_number: todayRes,
-            draw_time: m.draw_time,
-            created_at: m.created_at,
-            updated_at: m.updated_at
-          });
+        if (m.market_name && todayRes && todayRes !== 'XX' && todayRes !== '--') {
+          const keyToday = `${m.market_name.trim().toLowerCase()}|${istDateStr}`;
+          if (!mergedMap.has(keyToday)) {
+            mergedMap.set(keyToday, {
+              id: `live-today-${m.id}`,
+              market_id: m.id,
+              market_name: m.market_name.trim(),
+              result_date: istDateStr,
+              result: todayRes,
+              result_number: todayRes,
+              draw_time: m.draw_time,
+              created_at: m.created_at,
+              updated_at: m.updated_at
+            });
+          }
+        }
+
+        if (m.market_name && yestRes && yestRes !== 'XX' && yestRes !== '--') {
+          const keyYest = `${m.market_name.trim().toLowerCase()}|${prevIstDateStr}`;
+          if (!mergedMap.has(keyYest)) {
+            mergedMap.set(keyYest, {
+              id: `live-yest-${m.id}`,
+              market_id: m.id,
+              market_name: m.market_name.trim(),
+              result_date: prevIstDateStr,
+              result: yestRes,
+              result_number: yestRes,
+              draw_time: m.draw_time,
+              created_at: m.created_at,
+              updated_at: m.updated_at
+            });
+          }
         }
       }
 
-      if (m.market_name && yestRes && yestRes !== 'XX' && yestRes !== '--') {
-        const keyYest = `${m.market_name.trim().toLowerCase()}|${prevIstDateStr}`;
-        if (!mergedMap.has(keyYest)) {
-          mergedMap.set(keyYest, {
-            id: `live-yest-${m.id}`,
-            market_id: m.id,
-            market_name: m.market_name.trim(),
-            result_date: prevIstDateStr,
-            result: yestRes,
-            result_number: yestRes,
-            draw_time: m.draw_time,
-            created_at: m.created_at,
-            updated_at: m.updated_at
-          });
-        }
-      }
+      const list = Array.from(mergedMap.values()).sort((a, b) =>
+        String(b.result_date || '').localeCompare(String(a.result_date || ''))
+      );
+      res.json({ results: list });
+    } catch (err) {
+      console.error('[API /api/results error]:', err);
+      res.status(500).json({ error: 'Failed to load results.' });
     }
-
-    const list = Array.from(mergedMap.values()).sort((a, b) =>
-      String(b.result_date || '').localeCompare(String(a.result_date || ''))
-    );
-    res.json({ results: list });
   });
 
   app.get('/api/daily-results', (req, res) => {
-    const dateParam = extractIsoDate(req.query.date);
-    if (!dateParam || dateParam < DB_START_DATE) {
-      res.json({ results: {} });
-      return;
-    }
-    const db = readDb();
-    const { istDateStr, prevIstDateStr } = getISTDateTime();
-    const out: Record<string, string> = {};
-
-    for (const item of db.dailyResults) {
-      if (extractIsoDate(item.result_date) === dateParam && item.market_name && item.result) {
-        out[item.market_name] = String(item.result);
+    try {
+      const dateParam = extractIsoDate(req.query.date);
+      if (!dateParam || dateParam < DB_START_DATE) {
+        res.json({ results: {} });
+        return;
       }
-    }
+      const db = readDb();
+      const { istDateStr, prevIstDateStr } = getISTDateTime();
+      const out: Record<string, string> = {};
 
-    if (dateParam === istDateStr || dateParam === prevIstDateStr) {
-      for (const m of db.markets) {
-        const val = dateParam === istDateStr ? m.today_number : m.yesterday_number;
-        if (m.market_name && val && !out[m.market_name]) {
-          out[m.market_name] = String(val);
+      for (const item of db.dailyResults) {
+        if (extractIsoDate(item.result_date) === dateParam && item.market_name && item.result) {
+          out[item.market_name] = String(item.result);
         }
       }
-    }
 
-    res.json({ results: out });
+      if (dateParam === istDateStr || dateParam === prevIstDateStr) {
+        for (const m of db.markets) {
+          const val = dateParam === istDateStr ? m.today_number : m.yesterday_number;
+          if (m.market_name && val && !out[m.market_name]) {
+            out[m.market_name] = String(val);
+          }
+        }
+      }
+
+      res.json({ results: out });
+    } catch (err) {
+      console.error('[API /api/daily-results error]:', err);
+      res.status(500).json({ error: 'Failed to load daily results.' });
+    }
   });
 
   app.get('/api/market-history', (req, res) => {
-    const marketName = typeof req.query.market === 'string' ? req.query.market.trim() : '';
-    const yearMonth = typeof req.query.month === 'string' ? req.query.month.trim() : 'ALL';
-    const marketId = typeof req.query.marketId === 'string' ? req.query.marketId.trim() : '';
-    const isAllMarkets = !marketName || marketName.toUpperCase() === 'ALL';
+    try {
+      const marketName = typeof req.query.market === 'string' ? req.query.market.trim() : '';
+      const yearMonth = typeof req.query.month === 'string' ? req.query.month.trim() : 'ALL';
+      const marketId = typeof req.query.marketId === 'string' ? req.query.marketId.trim() : '';
+      const isAllMarkets = !marketName || marketName.toUpperCase() === 'ALL';
 
-    const db = readDb();
-    const historyMap = new Map<string, DailyResultRecord>();
+      const db = readDb();
+      const historyMap = new Map<string, DailyResultRecord>();
 
-    for (const item of db.dailyResults) {
-      const normDate = extractIsoDate(item.result_date);
-      if (!normDate || normDate < DB_START_DATE || !item.result) continue;
-      if (yearMonth !== 'ALL' && /^\d{4}-\d{2}$/.test(yearMonth) && !normDate.startsWith(yearMonth)) {
-        continue;
+      for (const item of db.dailyResults) {
+        const normDate = extractIsoDate(item.result_date);
+        if (!normDate || normDate < DB_START_DATE || !item.result) continue;
+        if (yearMonth !== 'ALL' && /^\d{4}-\d{2}$/.test(yearMonth) && !normDate.startsWith(yearMonth)) {
+          continue;
+        }
+        const matchesMarket =
+          isAllMarkets ||
+          (marketId && item.market_id && String(item.market_id) === marketId) ||
+          item.market_name.trim().toLowerCase() === marketName.toLowerCase();
+        if (!matchesMarket) continue;
+
+        const key = isAllMarkets ? `${item.market_name.trim().toLowerCase()}|${normDate}` : normDate;
+        historyMap.set(key, {
+          ...item,
+          result_date: normDate
+        });
       }
-      const matchesMarket =
-        isAllMarkets ||
-        (marketId && item.market_id && String(item.market_id) === marketId) ||
-        item.market_name.trim().toLowerCase() === marketName.toLowerCase();
-      if (!matchesMarket) continue;
 
-      const key = isAllMarkets ? `${item.market_name.trim().toLowerCase()}|${normDate}` : normDate;
-      historyMap.set(key, {
-        ...item,
-        result_date: normDate
-      });
+      const list = Array.from(historyMap.values()).sort((a, b) =>
+        String(b.result_date || '').localeCompare(String(a.result_date || ''))
+      );
+      res.json({ history: list });
+    } catch (err) {
+      console.error('[API /api/market-history error]:', err);
+      res.status(500).json({ error: 'Failed to load market history.' });
     }
-
-    const list = Array.from(historyMap.values()).sort((a, b) =>
-      String(b.result_date || '').localeCompare(String(a.result_date || ''))
-    );
-    res.json({ history: list });
   });
 
   // ---------------- OWNER-ONLY AUTH API ----------------
@@ -1242,6 +1279,10 @@ async function startServer() {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/') || req.path === '/api') {
+        res.status(404).json({ error: 'API endpoint not found.' });
+        return;
+      }
       const pathOnly = req.path.replace(/^\/+/, '').replace(/\/+$/, '');
       if (!pathOnly) {
         res.sendFile(path.join(distDir, 'index.html'));

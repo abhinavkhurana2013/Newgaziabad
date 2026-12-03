@@ -662,7 +662,11 @@ function setupRealtime() {
   });
 }
 
+let ngInitialized = false;
+
 export async function initNewGhaziabadPage() {
+  if (ngInitialized) return;
+  ngInitialized = true;
   setNotificationToastHandler((msg, type) => showToast(msg, type));
   initNotificationUI(allMarkets);
   onNotificationChange(() => {

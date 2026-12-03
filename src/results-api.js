@@ -315,37 +315,102 @@ function normalizeMarketRecord(record) {
 }
 
 // ======================================================
-// PUBLIC READ API CALLS
+// PUBLIC READ API CALLS (WITH RETRY & CACHE RESILIENCE)
 // ======================================================
+
+const CACHE_MARKETS_KEY = 'ng_cached_markets_v1';
+const CACHE_RESULTS_KEY = 'ng_cached_results_v1';
+
+const DEFAULT_FALLBACK_MARKETS = [
+  { id: 'm-1', market_name: 'Disawer', today_number: 'XX', yesterday_number: '--', draw_time: '05:15 AM', status: 'Active', highlighted_yellow: true },
+  { id: 'm-2', market_name: 'Dehli Noon', today_number: 'XX', yesterday_number: '--', draw_time: '03:15 PM', status: 'Active', highlighted_yellow: false },
+  { id: 'm-3', market_name: 'Punjab Day', today_number: 'XX', yesterday_number: '--', draw_time: '05:15 PM', status: 'Active', highlighted_yellow: false },
+  { id: 'm-4', market_name: 'Faridabad', today_number: 'XX', yesterday_number: '--', draw_time: '06:15 PM', status: 'Active', highlighted_yellow: true },
+  { id: 'm-5', market_name: 'New faridabad', today_number: 'XX', yesterday_number: '--', draw_time: '07:15 PM', status: 'Active', highlighted_yellow: false },
+  { id: 'm-6', market_name: 'Gaziabad', today_number: 'XX', yesterday_number: '--', draw_time: '09:30 PM', status: 'Active', highlighted_yellow: true },
+  { id: 'm-7', market_name: 'New gaziabad', today_number: 'XX', yesterday_number: '--', draw_time: '09:45 PM', status: 'Active', highlighted_yellow: false },
+  { id: 'm-8', market_name: 'Gali', today_number: 'XX', yesterday_number: '--', draw_time: '11:30 PM', status: 'Active', highlighted_yellow: true }
+];
+
+function readLocalCache(key) {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCache(key, value) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function fetchJsonWithRetry(url, retries = 3) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      if (!contentType.includes('application/json')) {
+        throw new Error('Non-JSON response received');
+      }
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries - 1) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastErr || new Error('Request failed');
+}
 
 export async function fetchMarkets() {
   try {
-    const res = await fetch('/api/markets', { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    const data = await fetchJsonWithRetry('/api/markets', 3);
+    const list = Array.isArray(data.markets) ? data.markets.map(normalizeMarketRecord) : [];
+    writeLocalCache(CACHE_MARKETS_KEY, list);
     setServerStatus('online');
-    return Array.isArray(data.markets) ? data.markets.map(normalizeMarketRecord) : [];
+    return list;
   } catch (err) {
-    console.error('[API Fetch Markets Error]:', err);
+    console.warn('[API Fetch Markets Notice]:', err?.message || err);
+    const cached = readLocalCache(CACHE_MARKETS_KEY);
+    if (Array.isArray(cached) && cached.length > 0) {
+      setServerStatus(navigator.onLine ? 'reconnecting' : 'offline');
+      return cached.map(normalizeMarketRecord);
+    }
     setServerStatus(navigator.onLine ? 'reconnecting' : 'offline');
-    throw err;
+    return DEFAULT_FALLBACK_MARKETS.map(normalizeMarketRecord);
   }
 }
 
 export async function fetchAllResults() {
   try {
-    const res = await fetch('/api/results', { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    setServerStatus('online');
-    const list = Array.isArray(data.results) ? data.results : [];
-    return list
+    const data = await fetchJsonWithRetry('/api/results', 3);
+    const list = (Array.isArray(data.results) ? data.results : [])
       .filter((x) => x && x.result_date)
       .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')));
+    writeLocalCache(CACHE_RESULTS_KEY, list);
+    setServerStatus('online');
+    return list;
   } catch (err) {
-    console.error('[API Fetch Results Error]:', err);
-    setServerStatus(navigator.onLine ? 'reconnecting' : 'offline');
-    throw err;
+    console.warn('[API Fetch Results Notice]:', err?.message || err);
+    const cached = readLocalCache(CACHE_RESULTS_KEY);
+    if (Array.isArray(cached)) {
+      return cached
+        .filter((x) => x && x.result_date)
+        .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')));
+    }
+    return [];
   }
 }
 
@@ -355,11 +420,7 @@ export async function fetchDailyResultsForDate(dateIso) {
   if (!normDate || normDate < DB_START_DATE) return resultMap;
 
   try {
-    const res = await fetch(`/api/daily-results?date=${encodeURIComponent(normDate)}`, {
-      cache: 'no-store'
-    });
-    if (!res.ok) return resultMap;
-    const data = await res.json();
+    const data = await fetchJsonWithRetry(`/api/daily-results?date=${encodeURIComponent(normDate)}`, 2);
     if (data && data.results && typeof data.results === 'object') {
       Object.entries(data.results).forEach(([marketName, val]) => {
         const resStr = extractResultString(val);
@@ -369,7 +430,7 @@ export async function fetchDailyResultsForDate(dateIso) {
       });
     }
   } catch (err) {
-    console.warn(`[API Daily Results Notice for ${normDate}]:`, err);
+    console.warn(`[API Daily Results Notice for ${normDate}]:`, err?.message || err);
   }
   return resultMap;
 }
@@ -381,15 +442,13 @@ export async function fetchMarketHistory(marketName, yearMonth = 'ALL', marketId
   if (marketId) params.set('marketId', String(marketId));
 
   try {
-    const res = await fetch(`/api/market-history?${params.toString()}`, { cache: 'no-store' });
-    if (!res.ok) return [];
-    const data = await res.json();
+    const data = await fetchJsonWithRetry(`/api/market-history?${params.toString()}`, 2);
     const list = Array.isArray(data.history) ? data.history : [];
     return list
       .filter((x) => x && x.result_date)
       .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')));
   } catch (err) {
-    console.warn('[API Market History Notice]:', err);
+    console.warn('[API Market History Notice]:', err?.message || err);
     return [];
   }
 }

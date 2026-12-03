@@ -1202,8 +1202,12 @@ function setupMatrixFullscreen() {
   }
 }
 
+let chartInitialized = false;
+
 // Initialize Record Chart Page
 export async function initChartPage() {
+  if (chartInitialized) return;
+  chartInitialized = true;
   setNotificationToastHandler((msg, type) => showToast(msg, type));
   initNotificationUI(allMarkets);
   onNotificationChange(() => {
