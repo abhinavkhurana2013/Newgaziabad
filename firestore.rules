@@ -1,0 +1,279 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helper primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'abhinavkhurana2013@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation helper for /markets/{marketId}
+    function isValidMarket(data) {
+      return data.keys().hasAll([
+          'id',
+          'market_name',
+          'today_number',
+          'yesterday_number',
+          'draw_time',
+          'status',
+          'highlighted_yellow',
+          'last_shifted_date',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'market_name',
+          'today_number',
+          'yesterday_number',
+          'draw_time',
+          'status',
+          'highlighted_yellow',
+          'last_shifted_date',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.market_name is string && data.market_name.size() >= 1 && data.market_name.size() <= 80 &&
+        data.today_number is string && data.today_number.size() >= 1 && data.today_number.size() <= 8 &&
+        data.yesterday_number is string && data.yesterday_number.size() >= 1 && data.yesterday_number.size() <= 8 &&
+        data.draw_time is string && data.draw_time.size() >= 1 && data.draw_time.size() <= 30 &&
+        data.status in ['Active', 'Hidden'] &&
+        data.highlighted_yellow is bool &&
+        data.last_shifted_date is string && data.last_shifted_date.size() == 10 &&
+        data.last_shifted_date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation helper for /daily_results/{resultId}
+    function isValidDailyResult(data) {
+      return data.keys().hasAll([
+          'id',
+          'market_id',
+          'market_name',
+          'result_date',
+          'result_number',
+          'draw_time',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'market_id',
+          'market_name',
+          'result_date',
+          'result_number',
+          'draw_time',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.market_id) &&
+        data.market_name is string && data.market_name.size() >= 1 && data.market_name.size() <= 80 &&
+        data.result_date is string && data.result_date.size() == 10 &&
+        data.result_date.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.result_number is string && data.result_number.size() >= 1 && data.result_number.size() <= 4 &&
+        data.result_number.matches('^\\d{1,4}$') &&
+        data.draw_time is string && data.draw_time.size() <= 30 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation helper for /admins/{userId}
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    // Validation helper for /admin_settings/{settingId}
+    function isValidAdminSetting(data) {
+      return data.keys().hasAll(['salt', 'passwordHash', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['salt', 'passwordHash', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 64 &&
+        data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 128 &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Public live markets board (no PII); only verified admins may mutate
+    match /markets/{marketId} {
+      allow get: if isValidId(marketId);
+      allow list: if true;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(marketId) &&
+        isValidMarket(incoming()) &&
+        incoming().id == marketId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(marketId) &&
+        isValidMarket(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'today_number',
+            'yesterday_number',
+            'last_shifted_date',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'market_name',
+            'today_number',
+            'yesterday_number',
+            'draw_time',
+            'status',
+            'highlighted_yellow',
+            'last_shifted_date',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(marketId) &&
+        isAdmin();
+    }
+
+    // Public historical daily chart results (no PII); only verified admins may mutate
+    match /daily_results/{resultId} {
+      allow get: if isValidId(resultId);
+      allow list: if true;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(resultId) &&
+        isValidDailyResult(incoming()) &&
+        incoming().id == resultId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(resultId) &&
+        isValidDailyResult(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'result_number',
+            'draw_time',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'market_name',
+            'market_id',
+            'result_date',
+            'result_number',
+            'draw_time',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(resultId) &&
+        isAdmin();
+    }
+
+    // Isolated admin identity registry (contains email PII)
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(userId) &&
+        (request.auth.uid == userId || isBootstrapAdmin());
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidAdminUser(incoming()) &&
+        incoming().createdAt == request.time &&
+        isBootstrapAdmin();
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(userId) &&
+        userId != request.auth.uid &&
+        isBootstrapAdmin();
+    }
+
+    // Private admin passcode hash configuration
+    match /admin_settings/{settingId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isAdmin();
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isValidAdminSetting(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isValidAdminSetting(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'salt',
+          'passwordHash',
+          'updatedByUid',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isAdmin();
+    }
+  }
+}

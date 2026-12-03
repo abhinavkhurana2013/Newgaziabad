@@ -1,0 +1,219 @@
+{
+  "entities": {
+    "Market": {
+      "title": "Market",
+      "description": "A live game market with its draw schedule, today/yesterday result numbers, highlight flag, and visibility status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique market document identifier.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "market_name": {
+          "type": "string",
+          "description": "Display name of the market.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "today_number": {
+          "type": "string",
+          "description": "Today's declared 2-digit number or 'XX' if pending.",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "yesterday_number": {
+          "type": "string",
+          "description": "Yesterday's declared 2-digit number or '--' if unavailable.",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "draw_time": {
+          "type": "string",
+          "description": "Scheduled daily draw time string (e.g., 09:45 PM).",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "status": {
+          "type": "string",
+          "description": "Visibility status of the market on public pages.",
+          "enum": ["Active", "Hidden"]
+        },
+        "highlighted_yellow": {
+          "type": "boolean",
+          "description": "Whether the market card should be highlighted in yellow on the homepage."
+        },
+        "last_shifted_date": {
+          "type": "string",
+          "description": "Most recent IST date (YYYY-MM-DD) when daily rollover occurred.",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the market was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the market was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "market_name",
+        "today_number",
+        "yesterday_number",
+        "draw_time",
+        "status",
+        "highlighted_yellow",
+        "last_shifted_date",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyResult": {
+      "title": "DailyResult",
+      "description": "A historical date-specific winning number record for a market.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Deterministic or unique daily result identifier.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "market_id": {
+          "type": "string",
+          "description": "Identifier of the associated market.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "market_name": {
+          "type": "string",
+          "description": "Display name of the associated market.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "result_date": {
+          "type": "string",
+          "description": "ISO date string (YYYY-MM-DD) for the result.",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "result_number": {
+          "type": "string",
+          "description": "Winning numeric string (1-4 digits).",
+          "minLength": 1,
+          "maxLength": 4,
+          "pattern": "^\\d{1,4}$"
+        },
+        "draw_time": {
+          "type": "string",
+          "description": "Draw time label snapshot for the record.",
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the result record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the result record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "market_id",
+        "market_name",
+        "result_date",
+        "result_number",
+        "draw_time",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator identity record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "description": "Administrator role identifier.",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was created."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "AdminSetting": {
+      "title": "AdminSetting",
+      "description": "Private hashed admin panel passcode settings.",
+      "type": "object",
+      "properties": {
+        "salt": {
+          "type": "string",
+          "description": "Hex-encoded random cryptographic salt.",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "Hex-encoded salted cryptographic hash of the admin passcode.",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of the admin who updated the setting.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when setting was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when setting was updated."
+        }
+      },
+      "required": ["salt", "passwordHash", "updatedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/markets/{marketId}": {
+      "schema": { "$ref": "#/entities/Market" },
+      "description": "Live market list and current/yesterday winning numbers displayed publicly."
+    },
+    "/daily_results/{resultId}": {
+      "schema": { "$ref": "#/entities/DailyResult" },
+      "description": "Historical date-wise market winning numbers for charts and date lookup."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Restricted collection mapping authorized admin UIDs to verified roles."
+    },
+    "/admin_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AdminSetting" },
+      "description": "Private hashed admin passcode configuration readable/writable only by verified admins."
+    }
+  }
+}

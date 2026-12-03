@@ -1,5 +1,7 @@
 import './index.css';
 import {
+  observeAdminAuthState,
+  signInWithAdminGoogle,
   getAdminAuthStatus,
   setupOwnerAccount,
   loginAdmin,
@@ -12,6 +14,8 @@ import {
   deleteMarket,
   saveDailyResultRecord,
   seedDefaultMarkets,
+  seedDefaultMarketsIfEmpty,
+  executeAutoShiftIST,
   clearAllHistoricalAndMonthlyResults,
   onRealtimeChange,
   getTodayIsoDateStr,
@@ -122,6 +126,8 @@ function isMarketOverdue(market, currentISTMinutes) {
 function showScreen(screenId) {
   const screens = [
     'auth-loading-screen',
+    'owner-google-signin-screen',
+    'owner-denied-screen',
     'owner-setup-screen',
     'owner-login-screen',
     'admin-workspace'
@@ -135,9 +141,11 @@ function showScreen(screenId) {
   });
 }
 
+let clockStarted = false;
 function startIstClock() {
   const el = document.getElementById('admin-ist-clock');
-  if (!el) return;
+  if (!el || clockStarted) return;
+  clockStarted = true;
   const update = () => {
     const now = new Date();
     const formatted = new Intl.DateTimeFormat('en-IN', {
@@ -684,7 +692,7 @@ function attachWorkspaceListeners() {
   // Logout
   document.getElementById('admin-logout-btn')?.addEventListener('click', async () => {
     await logoutAdmin();
-    showScreen('owner-login-screen');
+    showScreen('owner-google-signin-screen');
     showToast('Signed out.', 'info');
   });
 
@@ -713,7 +721,41 @@ async function enterAuthenticatedWorkspace(email) {
   if (badge) badge.textContent = email || '';
   showScreen('admin-workspace');
   startIstClock();
+  try {
+    await seedDefaultMarketsIfEmpty();
+    await executeAutoShiftIST();
+  } catch (err) {
+    console.warn('Initial Firestore market bootstrap notice:', err);
+  }
   await refreshWorkspaceData();
+}
+
+async function evaluateAndShowGate() {
+  try {
+    const status = await getAdminAuthStatus();
+    isEnvManaged = Boolean(status.envManaged);
+    if (!status.googleSignedIn) {
+      showScreen('owner-google-signin-screen');
+    } else if (!status.authorizedAdmin) {
+      const deniedEl = document.getElementById('denied-email-display');
+      if (deniedEl) deniedEl.textContent = status.email || 'Unknown';
+      showScreen('owner-denied-screen');
+    } else if (status.authenticated) {
+      await enterAuthenticatedWorkspace(status.email);
+    } else if (status.setupRequired) {
+      showScreen('owner-setup-screen');
+    } else {
+      showScreen('owner-login-screen');
+    }
+  } catch (err) {
+    showScreen('owner-google-signin-screen');
+    const errBox = document.getElementById('google-signin-error-box');
+    if (errBox) {
+      errBox.textContent = err?.message || 'Unable to verify Firebase connection.';
+      errBox.classList.remove('hidden');
+    }
+    showToast('Unable to verify Firebase access.', 'error');
+  }
 }
 
 function attachAuthListeners() {
@@ -725,6 +767,37 @@ function attachAuthListeners() {
       const isHidden = input.type === 'password';
       input.type = isHidden ? 'text' : 'password';
       btn.textContent = isHidden ? 'Hide' : 'Show';
+    });
+  });
+
+  document.getElementById('google-signin-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('google-signin-btn');
+    const errBox = document.getElementById('google-signin-error-box');
+    if (errBox) errBox.classList.add('hidden');
+    if (btn) btn.disabled = true;
+    try {
+      await signInWithAdminGoogle();
+      await evaluateAndShowGate();
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message || 'Google Sign-In failed.';
+        errBox.classList.remove('hidden');
+      }
+      showToast(err.message || 'Google Sign-In failed.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById('denied-signout-btn')?.addEventListener('click', async () => {
+    await logoutAdmin();
+    showScreen('owner-google-signin-screen');
+  });
+
+  document.querySelectorAll('.switch-google-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await logoutAdmin();
+      showScreen('owner-google-signin-screen');
     });
   });
 
@@ -747,7 +820,7 @@ function attachAuthListeners() {
     try {
       const res = await setupOwnerAccount(pwd);
       pwdInput.value = '';
-      showToast('Admin password saved and panel unlocked!', 'success');
+      showToast('Admin password saved in Firebase and panel unlocked!', 'success');
       await enterAuthenticatedWorkspace(res.email);
     } catch (err) {
       errBox.textContent = err.message || 'Activation failed.';
@@ -785,30 +858,16 @@ async function initUpdateresultPage() {
   attachAuthListeners();
   attachWorkspaceListeners();
 
-  try {
-    const status = await getAdminAuthStatus();
-    isEnvManaged = Boolean(status.envManaged);
-    if (status.authenticated) {
-      await enterAuthenticatedWorkspace(status.email);
-    } else if (status.setupRequired) {
-      showScreen('owner-setup-screen');
-    } else {
-      showScreen('owner-login-screen');
+  let initialHandled = false;
+  observeAdminAuthState(async () => {
+    if (!initialHandled) {
+      initialHandled = true;
     }
-  } catch (err) {
-    showScreen('owner-login-screen');
-    const errBox = document.getElementById('login-error-box');
-    if (errBox) {
-      errBox.textContent =
-        err?.status === 404
-          ? 'Result server API (/api) was not found on this host. Please redeploy or open the full-stack server URL.'
-          : 'Server is still starting up. Wait a few seconds and refresh, or try unlocking again.';
-      errBox.classList.remove('hidden');
-    }
-    showToast('Unable to verify session with server.', 'error');
-  }
+    await evaluateAndShowGate();
+  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   initUpdateresultPage();
 });
+
