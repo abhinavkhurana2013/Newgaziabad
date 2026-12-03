@@ -1,7 +1,7 @@
 {
   "cleanUrls": true,
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/api/:path*", "destination": "/api/index?__path=:path*" },
     { "source": "/new-ghaziabad", "destination": "/new-ghaziabad.html" },
     { "source": "/new-ghaziabad.html", "destination": "/new-ghaziabad.html" },
     { "source": "/chart", "destination": "/chart.html" },
