@@ -14,7 +14,7 @@ import {
   formatDbDateToDisplay,
   onServerStatusChange,
   setServerStatus
-} from './supabase.js';
+} from './results-api.js';
 import {
   checkAndNotifyResultUpdate,
   isSubscribedToMarket,
@@ -607,44 +607,57 @@ async function loadData() {
 
 // Initialize Realtime Listeners
 function setupRealtime() {
-  onRealtimeChange((payload) => {
+  onRealtimeChange(async (payload) => {
     const { eventType, record, table } = payload || {};
 
-    if (table === 'results' || table === 'all_results' || table === 'daily_results') {
-      if (record && isNewGhaziabadMarket(record.market_name)) {
-        if (eventType === 'DELETE') {
-          ngResults = ngResults.filter(r => String(r.id) !== String(record.id));
-        } else {
-          const normDate = extractIsoDate(record.result_date);
-          const rawRes = (record.result !== undefined && record.result !== null) ? record.result : record.result_number;
-          const resStr = extractResultString(rawRes) || 'XX';
-          const item = {
-            ...record,
-            result_date: normDate,
-            result: resStr,
-            result_number: resStr
-          };
-          const idx = ngResults.findIndex(r => String(r.id) === String(record.id) || (extractIsoDate(r.result_date) === normDate));
-          if (idx !== -1) {
-            ngResults[idx] = item;
-          } else {
-            ngResults.unshift(item);
-          }
+    if (!record) {
+      await loadData();
+      return;
+    }
 
-          if (resStr && resStr !== 'XX' && resStr !== '--') {
-            checkAndNotifyResultUpdate(record.market_name || 'New Ghaziabad', resStr, ngMarket?.draw_time, normDate);
-          }
-        }
-        renderAllSections();
-        showToast('⚡ Live update: New Ghaziabad result updated!', 'success');
-      } else if (table === 'results' && record && isNewGhaziabadMarket(record.market_name)) {
+    if (table === 'results' && isNewGhaziabadMarket(record.market_name)) {
+      if (eventType === 'DELETE') {
+        ngMarket = null;
+      } else {
         ngMarket = record;
         const todayStr = extractResultString(record.today_number);
         if (todayStr && todayStr !== 'XX' && todayStr !== '--') {
           checkAndNotifyResultUpdate(record.market_name || 'New Ghaziabad', todayStr, record.draw_time, getTodayIsoDateStr());
         }
-        renderAllSections();
       }
+      renderAllSections();
+      showToast('⚡ Live update: New Ghaziabad result updated!', 'success');
+      return;
+    }
+
+    if ((table === 'all_results' || table === 'daily_results') && isNewGhaziabadMarket(record.market_name)) {
+      const normDate = extractIsoDate(record.result_date);
+      if (eventType === 'DELETE') {
+        ngResults = ngResults.filter(r =>
+          !((record.id && String(r.id) === String(record.id)) || (normDate && extractIsoDate(r.result_date) === normDate))
+        );
+      } else {
+        const rawRes = (record.result !== undefined && record.result !== null) ? record.result : record.result_number;
+        const resStr = extractResultString(rawRes) || 'XX';
+        const item = {
+          ...record,
+          result_date: normDate,
+          result: resStr,
+          result_number: resStr
+        };
+        const idx = ngResults.findIndex(r => String(r.id) === String(record.id) || (extractIsoDate(r.result_date) === normDate));
+        if (idx !== -1) {
+          ngResults[idx] = item;
+        } else {
+          ngResults.unshift(item);
+        }
+
+        if (resStr && resStr !== 'XX' && resStr !== '--') {
+          checkAndNotifyResultUpdate(record.market_name || 'New Ghaziabad', resStr, ngMarket?.draw_time, normDate);
+        }
+      }
+      renderAllSections();
+      showToast('⚡ Live update: New Ghaziabad result updated!', 'success');
     }
   });
 }

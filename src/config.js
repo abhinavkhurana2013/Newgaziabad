@@ -1,12 +1,9 @@
 /**
- * Satta King Application Configuration
+ * Application Configuration (Zero Supabase / Zero hardcoded secrets)
  */
 
 export const APP_CONFIG = window.APP_CONFIG || {
-  SUPABASE_URL: "https://jdwnfnrtpuugulimqvcw.supabase.co",
-  SUPABASE_ANON_KEY: "sb_publishable_QVKbeLspLbiKBWPdndKNlA_rO-5BxNf",
-  ADMIN_PASSWORD: "11092013",
-  APP_TITLE: "Satta King"
+  APP_TITLE: 'NEW GAZIABAD RESULTS'
 };
 
 export function getAppConfig() {

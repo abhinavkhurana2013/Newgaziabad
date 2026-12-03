@@ -20,6 +20,8 @@ export default defineConfig(() => {
               pathOnly !== '/index.html' &&
               pathOnly !== '/chart.html' &&
               pathOnly !== '/new-ghaziabad.html' &&
+              pathOnly !== '/updateresult.html' &&
+              !pathOnly.startsWith('/api') &&
               !pathOnly.startsWith('/src') &&
               !pathOnly.startsWith('/@') &&
               !pathOnly.startsWith('/node_modules') &&
@@ -70,6 +72,7 @@ export default defineConfig(() => {
           newGaziabad: path.resolve(__dirname, 'new-gaziabad.html'),
           newGhaziabadChart: path.resolve(__dirname, 'new-ghaziabad-chart.html'),
           gali: path.resolve(__dirname, 'gali.html'),
+          updateresult: path.resolve(__dirname, 'updateresult.html'),
         },
       },
     },

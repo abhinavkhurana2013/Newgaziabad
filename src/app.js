@@ -1,12 +1,8 @@
 import {
   fetchMarkets,
   fetchAllResults,
-  updateMarket,
   onRealtimeChange,
-  isSupabaseConfigured,
-  getEffectiveConfig,
   fetchMarketHistory,
-  saveDailyResultRecord,
   getTodayIsoDateStr,
   getPreviousIsoDateStr,
   fetchDailyResultsForDate,
@@ -20,7 +16,7 @@ import {
   extractResultString,
   extractIsoDate,
   formatDbDateToDisplay
-} from './supabase.js';
+} from './results-api.js';
 import {
   checkAndNotifyResultUpdate,
   isSubscribedToMarket,
@@ -161,49 +157,59 @@ export async function initApp() {
     updateServerStatusBanner(status);
   });
 
-  // Subscribe to Realtime DB updates
-  onRealtimeChange((payload) => {
-    console.log('⚡ Realtime event received in App UI:', payload);
+  // Subscribe to Realtime Server updates
+  onRealtimeChange(async (payload) => {
     const { eventType, record, table } = payload || {};
 
+    if (!record) {
+      await loadMarketsData(false);
+      return;
+    }
+
     if (table === 'all_results' || table === 'daily_results') {
-      if (record) {
-        const normDate = extractIsoDate(record.result_date);
-        const rawRes = (record.result !== undefined && record.result !== null) ? record.result : record.result_number;
-        const resStr = extractResultString(rawRes) || 'XX';
-        const recordId = record.id;
+      const normDate = extractIsoDate(record.result_date);
+      const rawRes = (record.result !== undefined && record.result !== null) ? record.result : record.result_number;
+      const resStr = extractResultString(rawRes) || 'XX';
+      const recordId = record.id;
 
-        // Check if real-time web notification should be sent
-        if (normDate === getTodayIsoDateStr() && resStr !== 'XX' && resStr !== '--') {
-          checkAndNotifyResultUpdate(record.market_name, resStr, record.draw_time, normDate);
-        }
+      // Check if real-time web notification should be sent
+      if (eventType !== 'DELETE' && normDate === getTodayIsoDateStr() && resStr !== 'XX' && resStr !== '--') {
+        checkAndNotifyResultUpdate(record.market_name, resStr, record.draw_time, normDate);
+      }
 
-        if (eventType === 'DELETE') {
-          allResults = allResults.filter(r => String(r.id) !== String(recordId));
-        } else {
-          const itemNormalized = {
-            id: record.id,
-            market_id: record.market_id,
-            market_name: record.market_name,
-            result_date: normDate,
-            result: resStr,
-            result_number: resStr,
-            draw_time: record.draw_time,
-            created_at: record.created_at,
-            updated_at: record.updated_at
-          };
-
-          const existingIdx = allResults.findIndex(r =>
+      if (eventType === 'DELETE') {
+        allResults = allResults.filter(r =>
+          !(
             (recordId && String(r.id) === String(recordId)) ||
-            (record.market_id && r.market_id && String(r.market_id) === String(record.market_id) && extractIsoDate(r.result_date) === normDate) ||
-            (r.market_name === record.market_name && extractIsoDate(r.result_date) === normDate)
-          );
+            (record.market_name && normDate && r.market_name?.toLowerCase() === record.market_name.toLowerCase() && extractIsoDate(r.result_date) === normDate)
+          )
+        );
+        if (normDate && record.market_name) {
+          cachedDateResults.delete(normDate);
+        }
+      } else {
+        const itemNormalized = {
+          id: record.id,
+          market_id: record.market_id,
+          market_name: record.market_name,
+          result_date: normDate,
+          result: resStr,
+          result_number: resStr,
+          draw_time: record.draw_time,
+          created_at: record.created_at,
+          updated_at: record.updated_at
+        };
 
-          if (existingIdx !== -1) {
-            allResults[existingIdx] = { ...allResults[existingIdx], ...itemNormalized };
-          } else {
-            allResults.unshift(itemNormalized);
-          }
+        const existingIdx = allResults.findIndex(r =>
+          (recordId && String(r.id) === String(recordId)) ||
+          (record.market_id && r.market_id && String(r.market_id) === String(record.market_id) && extractIsoDate(r.result_date) === normDate) ||
+          (r.market_name === record.market_name && extractIsoDate(r.result_date) === normDate)
+        );
+
+        if (existingIdx !== -1) {
+          allResults[existingIdx] = { ...allResults[existingIdx], ...itemNormalized };
+        } else {
+          allResults.unshift(itemNormalized);
         }
 
         if (normDate) {
@@ -919,7 +925,7 @@ function setupNewGhaziabadAlertBtn() {
   }
 }
 
-// Update the homepage dedicated New Ghaziabad result section dynamically from Supabase data
+// Update the homepage dedicated New Ghaziabad result section dynamically from live server data
 function updateNewGhaziabadHomeWidget(dateResultsMap, prevDateResultsMap, shouldAnimate = false) {
   const todayBox = document.getElementById('home-ng-today-num');
   const yestBox = document.getElementById('home-ng-yesterday-num');
@@ -1298,11 +1304,7 @@ function updateServerStatusBanner(status) {
 function updateConnectionBanner() {
   const dbStatusEl = document.getElementById('db-connection-status');
   if (dbStatusEl) {
-    if (isSupabaseConfigured()) {
-      dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>Supabase Live Cloud</span>`;
-    } else {
-      dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-amber-700 font-bold bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Local Mode</span>`;
-    }
+    dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>Live Result Server</span>`;
   }
 }
 

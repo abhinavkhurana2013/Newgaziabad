@@ -16,7 +16,9 @@
     { "source": "/ghaziabad", "destination": "/ghaziabad.html" },
     { "source": "/new-gaziabad", "destination": "/new-gaziabad.html" },
     { "source": "/new-ghaziabad-chart", "destination": "/new-ghaziabad-chart.html" },
-    { "source": "/gali", "destination": "/gali.html" }
+    { "source": "/gali", "destination": "/gali.html" },
+    { "source": "/updateresult", "destination": "/updateresult.html" },
+    { "source": "/updateresult.html", "destination": "/updateresult.html" }
   ],
   "headers": [
     {
@@ -50,6 +52,19 @@
         {
           "key": "Cache-Control",
           "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/updateresult(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
         }
       ]
     }

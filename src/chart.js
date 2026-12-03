@@ -10,7 +10,7 @@ import {
   extractResultString,
   formatDbDateToDisplay,
   onRealtimeChange
-} from './supabase.js';
+} from './results-api.js';
 import {
   initNotificationUI,
   updateKnownMarkets,
@@ -975,19 +975,46 @@ function setupEventListeners() {
     });
   }
 
-  // Supabase Realtime Subscription
-  onRealtimeChange((payload) => {
-    if (!payload || !payload.record) return;
-    console.log('⚡ Realtime update on Record Chart page:', payload);
+  // Live Server Realtime Subscription
+  onRealtimeChange(async (payload) => {
+    if (!payload) return;
     const rec = payload.record;
+
+    if (!rec) {
+      try {
+        const [freshMarkets, freshResults] = await Promise.all([
+          fetchMarkets(),
+          fetchAllResults()
+        ]);
+        allMarkets = freshMarkets || [];
+        allResults = freshResults || [];
+        populateMonthDropdown();
+        renderCurrentView();
+      } catch {
+        // ignore
+      }
+      return;
+    }
 
     if (payload.table === 'all_results' || payload.table === 'daily_results') {
       const normDate = extractIsoDate(rec.result_date);
+      if (payload.eventType === 'DELETE') {
+        allResults = allResults.filter(r =>
+          !(
+            (rec.id && String(r.id) === String(rec.id)) ||
+            (rec.market_name && normDate && r.market_name?.trim().toLowerCase() === rec.market_name.trim().toLowerCase() && extractIsoDate(r.result_date) === normDate)
+          )
+        );
+        populateMonthDropdown();
+        renderCurrentView();
+        return;
+      }
+
       const rawRes = (rec.result !== undefined && rec.result !== null) ? rec.result : rec.result_number;
       const resStr = extractResultString(rawRes);
 
       if (normDate && resStr && rec.market_name) {
-        const existingIdx = allResults.findIndex(r => 
+        const existingIdx = allResults.findIndex(r =>
           (r.id && String(r.id) === String(rec.id)) ||
           (r.market_name && r.market_name.trim().toLowerCase() === rec.market_name.trim().toLowerCase() && extractIsoDate(r.result_date) === normDate)
         );
@@ -1017,19 +1044,27 @@ function setupEventListeners() {
         showToast(`⚡ New record received for ${rec.market_name}: ${resStr}`, 'info');
       }
     } else if (payload.table === 'results') {
-      const mIdx = allMarkets.findIndex(m => String(m.id) === String(rec.id));
-      if (mIdx !== -1) {
-        allMarkets[mIdx] = rec;
+      if (payload.eventType === 'DELETE') {
+        allMarkets = allMarkets.filter(m => String(m.id) !== String(rec.id));
+        if (currentMarket && String(currentMarket.id) === String(rec.id)) {
+          currentMarket = null;
+          currentViewMode = 'matrix';
+        }
       } else {
-        allMarkets.push(rec);
-      }
-      if (currentMarket && String(currentMarket.id) === String(rec.id)) {
-        currentMarket = rec;
-      }
+        const mIdx = allMarkets.findIndex(m => String(m.id) === String(rec.id));
+        if (mIdx !== -1) {
+          allMarkets[mIdx] = rec;
+        } else {
+          allMarkets.push(rec);
+        }
+        if (currentMarket && String(currentMarket.id) === String(rec.id)) {
+          currentMarket = rec;
+        }
 
-      const todayStr = extractResultString(rec.today_number);
-      if (todayStr && todayStr !== 'XX' && todayStr !== '--') {
-        checkAndNotifyResultUpdate(rec.market_name, todayStr, rec.draw_time, getTodayIsoDateStr());
+        const todayStr = extractResultString(rec.today_number);
+        if (todayStr && todayStr !== 'XX' && todayStr !== '--') {
+          checkAndNotifyResultUpdate(rec.market_name, todayStr, rec.draw_time, getTodayIsoDateStr());
+        }
       }
 
       updateKnownMarkets(allMarkets);

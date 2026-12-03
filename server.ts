@@ -1,0 +1,1272 @@
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+const DB_START_DATE = '2026-08-10';
+const OWNER_EMAIL = (process.env.ADMIN_EMAIL || 'abhinavkhurana2013@gmail.com').trim().toLowerCase();
+
+const DATA_DIR = path.resolve(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'results-db.json');
+const AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session-secret');
+const SESSION_COOKIE_NAME = 'ng_admin_session';
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface MarketRecord {
+  id: string;
+  market_name: string;
+  today_number: string | null;
+  yesterday_number: string | null;
+  first_number: string | null;
+  second_number: string | null;
+  draw_time: string;
+  record_chart_url: string;
+  status: 'Active' | 'Hidden';
+  highlighted_yellow: boolean;
+  highlight_yellow: boolean;
+  is_highlighted: boolean;
+  last_shifted_date: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DailyResultRecord {
+  id: string;
+  market_id: string | null;
+  market_name: string;
+  result_date: string;
+  result: string;
+  result_number: string;
+  draw_time?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ResultsDatabase {
+  markets: MarketRecord[];
+  dailyResults: DailyResultRecord[];
+}
+
+interface StoredAdminAuth {
+  email: string;
+  salt: string;
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ======================================================
+// IST DATE & FORMATTING HELPERS
+// ======================================================
+
+function getISTDateTime() {
+  const now = new Date();
+  const istOffsetMs = (5 * 60 + 30) * 60 * 1000;
+  const istDateObj = new Date(now.getTime() + istOffsetMs);
+
+  const yyyy = istDateObj.getUTCFullYear();
+  const mm = String(istDateObj.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(istDateObj.getUTCDate()).padStart(2, '0');
+  const istDateStr = `${yyyy}-${mm}-${dd}`;
+
+  const prevDateObj = new Date(istDateObj.getTime() - 24 * 60 * 60 * 1000);
+  const pYyyy = prevDateObj.getUTCFullYear();
+  const pMm = String(prevDateObj.getUTCMonth() + 1).padStart(2, '0');
+  const pDd = String(prevDateObj.getUTCDate()).padStart(2, '0');
+  const prevIstDateStr = `${pYyyy}-${pMm}-${pDd}`;
+
+  const hour = istDateObj.getUTCHours();
+  const minute = istDateObj.getUTCMinutes();
+  const istMinutes = hour * 60 + minute;
+
+  return { istDateStr, prevIstDateStr, hour, minute, istMinutes };
+}
+
+function sanitizeResultNumber(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  const str = String(val).trim();
+  if (
+    str === '' ||
+    str.toUpperCase() === 'XX' ||
+    str.toLowerCase() === 'null' ||
+    str.toLowerCase() === 'undefined' ||
+    str === '--'
+  ) {
+    return null;
+  }
+  if (!/^\d{1,4}$/.test(str)) {
+    throw new Error('Result number must be digits only (e.g. 05, 42, 00) or left blank/XX.');
+  }
+  return str;
+}
+
+function extractIsoDate(raw: unknown): string | null {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
+}
+
+function formatShiftedDate(val: unknown): string {
+  const iso = extractIsoDate(val);
+  return iso || '';
+}
+
+function parseTimeToMinutes(timeStr: string): number {
+  if (!timeStr) return 0;
+  const str = String(timeStr).trim().toUpperCase();
+  const match = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+  if (!match) return 0;
+
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const ampm = match[3];
+  if (ampm) {
+    if (ampm === 'PM' && hours < 12) hours += 12;
+    if (ampm === 'AM' && hours === 12) hours = 0;
+  }
+  return hours * 60 + minutes;
+}
+
+function createSeedMarkets(): MarketRecord[] {
+  const now = Date.now();
+  const { istDateStr } = getISTDateTime();
+  const defs = [
+    { id: 'm-1', market_name: 'Disawer', draw_time: '05:15 AM', highlighted_yellow: true },
+    { id: 'm-2', market_name: 'Dehli Noon', draw_time: '03:15 PM', highlighted_yellow: false },
+    { id: 'm-3', market_name: 'Punjab Day', draw_time: '05:15 PM', highlighted_yellow: false },
+    { id: 'm-4', market_name: 'Faridabad', draw_time: '06:15 PM', highlighted_yellow: true },
+    { id: 'm-5', market_name: 'New faridabad', draw_time: '07:15 PM', highlighted_yellow: false },
+    { id: 'm-6', market_name: 'Gaziabad', draw_time: '09:30 PM', highlighted_yellow: true },
+    { id: 'm-7', market_name: 'New gaziabad', draw_time: '09:45 PM', highlighted_yellow: false },
+    { id: 'm-8', market_name: 'Gali', draw_time: '11:30 PM', highlighted_yellow: true }
+  ];
+
+  return defs.map((d, idx) => ({
+    id: d.id,
+    market_name: d.market_name,
+    today_number: null,
+    yesterday_number: null,
+    first_number: null,
+    second_number: null,
+    draw_time: d.draw_time,
+    record_chart_url: '#',
+    status: 'Active',
+    highlighted_yellow: d.highlighted_yellow,
+    highlight_yellow: d.highlighted_yellow,
+    is_highlighted: d.highlighted_yellow,
+    last_shifted_date: istDateStr,
+    created_at: new Date(now - (defs.length - idx) * 10000).toISOString(),
+    updated_at: new Date(now).toISOString()
+  }));
+}
+
+// ======================================================
+// PERSISTENT FILE STORAGE & ATOMIC WRITES
+// ======================================================
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+function atomicWriteJson(filePath: string, data: unknown, mode = 0o600) {
+  ensureDataDir();
+  const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode });
+  fs.renameSync(tmpPath, filePath);
+}
+
+function getOrCreateSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  ensureDataDir();
+  if (fs.existsSync(SESSION_SECRET_FILE)) {
+    const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+    if (existing.length >= 32) return existing;
+  }
+  const secret = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(SESSION_SECRET_FILE, secret, { encoding: 'utf8', mode: 0o600 });
+  return secret;
+}
+
+const SESSION_SECRET = getOrCreateSessionSecret();
+
+function readDb(): ResultsDatabase {
+  ensureDataDir();
+  if (!fs.existsSync(DB_FILE)) {
+    const initial: ResultsDatabase = {
+      markets: createSeedMarkets(),
+      dailyResults: []
+    };
+    atomicWriteJson(DB_FILE, initial);
+    return initial;
+  }
+  try {
+    const raw = fs.readFileSync(DB_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ResultsDatabase>;
+    return {
+      markets: Array.isArray(parsed.markets) ? parsed.markets : createSeedMarkets(),
+      dailyResults: Array.isArray(parsed.dailyResults) ? parsed.dailyResults : []
+    };
+  } catch (err) {
+    console.error('[DB Read Error] Re-initializing results database:', err);
+    const fallback: ResultsDatabase = {
+      markets: createSeedMarkets(),
+      dailyResults: []
+    };
+    return fallback;
+  }
+}
+
+let writeQueue: Promise<unknown> = Promise.resolve();
+function withDbWrite<T>(fn: (db: ResultsDatabase) => T): Promise<T> {
+  const next = writeQueue.then(() => {
+    const db = readDb();
+    const result = fn(db);
+    atomicWriteJson(DB_FILE, db);
+    return result;
+  });
+  writeQueue = next.catch(() => undefined);
+  return next;
+}
+
+function normalizeMarketForApi(m: MarketRecord) {
+  const todayStr = m.today_number ? String(m.today_number) : 'XX';
+  const yesterdayStr = m.yesterday_number ? String(m.yesterday_number) : '--';
+  const isYellow = Boolean(m.highlighted_yellow || m.highlight_yellow || m.is_highlighted);
+  return {
+    ...m,
+    today_number: todayStr,
+    yesterday_number: yesterdayStr,
+    first_number: todayStr,
+    second_number: yesterdayStr,
+    highlighted_yellow: isYellow,
+    highlight_yellow: isYellow,
+    is_highlighted: isYellow,
+    last_shifted_date: formatShiftedDate(m.last_shifted_date)
+  };
+}
+
+function upsertDailyResultInDb(
+  db: ResultsDatabase,
+  marketName: string,
+  resultDate: string,
+  resultNum: string,
+  marketId: string | null = null,
+  drawTime: string | null = null
+): DailyResultRecord | null {
+  const cleanName = marketName.trim();
+  const cleanDate = extractIsoDate(resultDate);
+  if (!cleanName || !cleanDate || cleanDate < DB_START_DATE) return null;
+  if (!/^\d{1,4}$/.test(resultNum)) return null;
+
+  const nowIso = new Date().toISOString();
+  const idx = db.dailyResults.findIndex(
+    (r) => r.result_date === cleanDate && r.market_name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+
+  if (idx !== -1) {
+    const existing = db.dailyResults[idx];
+    const updated: DailyResultRecord = {
+      ...existing,
+      market_id: marketId || existing.market_id,
+      market_name: cleanName,
+      result_date: cleanDate,
+      result: resultNum,
+      result_number: resultNum,
+      draw_time: drawTime || existing.draw_time || null,
+      updated_at: nowIso
+    };
+    db.dailyResults[idx] = updated;
+    return updated;
+  }
+
+  const created: DailyResultRecord = {
+    id: `dr-${crypto.randomUUID()}`,
+    market_id: marketId,
+    market_name: cleanName,
+    result_date: cleanDate,
+    result: resultNum,
+    result_number: resultNum,
+    draw_time: drawTime,
+    created_at: nowIso,
+    updated_at: nowIso
+  };
+  db.dailyResults.push(created);
+  return created;
+}
+
+// ======================================================
+// SERVER-SIDE IST AUTOMATIC DAILY SHIFT
+// - Normal Markets: 12:00 AM IST
+// - Disawer / Desawar: 12:21 AM IST
+// - Gali: 01:00 AM IST
+// ======================================================
+
+async function runAutoShiftISTIfNeeded(): Promise<boolean> {
+  const { istDateStr, prevIstDateStr, istMinutes } = getISTDateTime();
+
+  const shiftedRecords = await withDbWrite((db) => {
+    const changed: MarketRecord[] = [];
+
+    for (const m of db.markets) {
+      const nameLower = (m.market_name || '').toLowerCase();
+      const isGali = nameLower.includes('gali');
+      const isDisawer =
+        nameLower.includes('disawer') || nameLower.includes('desawar') || nameLower.includes('deshawar');
+
+      let targetShiftMinutes = 0;
+      if (isGali) targetShiftMinutes = 60;
+      else if (isDisawer) targetShiftMinutes = 21;
+
+      const lastShifted = formatShiftedDate(m.last_shifted_date);
+      if (istMinutes >= targetShiftMinutes && lastShifted !== istDateStr) {
+        const curToday = m.today_number ? String(m.today_number) : null;
+        const curYest = m.yesterday_number ? String(m.yesterday_number) : null;
+        const newYest = curToday !== null ? curToday : curYest;
+
+        if (curToday !== null) {
+          upsertDailyResultInDb(db, m.market_name, prevIstDateStr, curToday, m.id, m.draw_time);
+        }
+
+        m.yesterday_number = newYest;
+        m.second_number = newYest;
+        m.today_number = null;
+        m.first_number = null;
+        m.last_shifted_date = istDateStr;
+        m.updated_at = new Date().toISOString();
+        changed.push(m);
+      }
+    }
+
+    return changed;
+  });
+
+  if (shiftedRecords.length > 0) {
+    for (const rec of shiftedRecords) {
+      broadcastSseChange('UPDATE', 'results', normalizeMarketForApi(rec));
+    }
+    return true;
+  }
+  return false;
+}
+
+// ======================================================
+// REALTIME SSE CLIENTS
+// ======================================================
+
+const sseClients = new Set<Response>();
+
+function broadcastSseChange(eventType: string, table: string, record: unknown) {
+  const payload = JSON.stringify({ eventType, table, record, ts: Date.now() });
+  const msg = `event: change\ndata: ${payload}\n\n`;
+  for (const res of sseClients) {
+    try {
+      res.write(msg);
+    } catch {
+      sseClients.delete(res);
+    }
+  }
+}
+
+setInterval(() => {
+  for (const res of sseClients) {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      sseClients.delete(res);
+    }
+  }
+}, 25000);
+
+// ======================================================
+// ADMIN AUTHENTICATION & RATE LIMITING
+// ======================================================
+
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.length > 0) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.ip || 'unknown';
+}
+
+function checkRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    return { allowed: true };
+  }
+  if (entry.count >= 8) {
+    return { allowed: false, retryAfterSec: Math.ceil((entry.resetAt - now) / 1000) };
+  }
+  return { allowed: true };
+}
+
+function recordFailedLogin(ip: string) {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearLoginAttempts(ip: string) {
+  loginAttempts.delete(ip);
+}
+
+function isEnvPasswordConfigured(): boolean {
+  return Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.trim().length > 0);
+}
+
+function readStoredAdminAuth(): StoredAdminAuth | null {
+  if (!fs.existsSync(AUTH_FILE)) return null;
+  try {
+    const raw = fs.readFileSync(AUTH_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as StoredAdminAuth;
+    if (parsed && parsed.email && parsed.salt && parsed.passwordHash) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isAuthConfigured(): boolean {
+  return isEnvPasswordConfigured() || Boolean(readStoredAdminAuth());
+}
+
+function verifyPasswordHash(password: string, salt: string, expectedHex: string): boolean {
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function verifyEnvPassword(password: string, expectedPassword: string): boolean {
+  const a = crypto.createHash('sha256').update(password).digest();
+  const b = crypto.createHash('sha256').update(expectedPassword).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function signSessionToken(email: string): string {
+  const now = Date.now();
+  const payloadObj = {
+    email,
+    iat: now,
+    exp: now + SESSION_TTL_MS
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+  const sigB64 = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+  return `${payloadB64}.${sigB64}`;
+}
+
+function verifySessionToken(token: string | undefined | null): { email: string } | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+  const sigBuf = Buffer.from(sigB64);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      email?: string;
+      exp?: number;
+    };
+    if (!parsed.exp || parsed.exp < Date.now()) return null;
+    if (!parsed.email || parsed.email.toLowerCase() !== OWNER_EMAIL) return null;
+    return { email: parsed.email.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) out[key] = decodeURIComponent(val);
+  }
+  return out;
+}
+
+function getRequestSession(req: Request): { email: string } | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const bearerToken = authHeader.slice(7).trim();
+    const verified = verifySessionToken(bearerToken);
+    if (verified) return verified;
+  }
+  const cookies = parseCookies(req);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+  }
+  return null;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    'HttpOnly'
+  ];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'Max-Age=0', 'HttpOnly'];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
+  const session = getRequestSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'Unauthorized: Owner sign-in required.' });
+    return;
+  }
+  next();
+}
+
+// ======================================================
+// EXPRESS APP & ROUTES
+// ======================================================
+
+async function startServer() {
+  ensureDataDir();
+  readDb();
+  await runAutoShiftISTIfNeeded();
+  setInterval(() => {
+    runAutoShiftISTIfNeeded().catch((e) => console.error('[IST AutoShift Error]:', e));
+  }, 60 * 1000);
+
+  const app = express();
+  app.set('trust proxy', 1);
+
+  // Global security headers
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
+    next();
+  });
+
+  // Strictly block direct HTTP access to server-only /data files
+  app.use('/data', (_req, res) => {
+    res.status(404).send('Not Found');
+  });
+  app.use((req, res, next) => {
+    const lower = req.path.toLowerCase();
+    if (
+      lower.includes('admin-auth.json') ||
+      lower.includes('results-db.json') ||
+      lower.includes('.session-secret') ||
+      lower === '/server.ts'
+    ) {
+      res.status(404).send('Not Found');
+      return;
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '256kb' }));
+
+  // Prevent caching of API & private updateresult responses
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
+  app.use('/updateresult', (_req, res, next) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  // ---------------- PUBLIC READ API (ZERO SUPABASE) ----------------
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, engine: 'local-server' });
+  });
+
+  app.get('/api/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    res.write('event: connected\ndata: {"ok":true}\n\n');
+    sseClients.add(res);
+
+    req.on('close', () => {
+      sseClients.delete(res);
+    });
+  });
+
+  app.get('/api/markets', async (_req, res) => {
+    await runAutoShiftISTIfNeeded();
+    const db = readDb();
+    const sorted = [...db.markets]
+      .sort((a, b) => parseTimeToMinutes(a.draw_time) - parseTimeToMinutes(b.draw_time))
+      .map(normalizeMarketForApi);
+    res.json({ markets: sorted });
+  });
+
+  app.get('/api/results', async (_req, res) => {
+    await runAutoShiftISTIfNeeded();
+    const db = readDb();
+    const { istDateStr, prevIstDateStr } = getISTDateTime();
+    const mergedMap = new Map<string, DailyResultRecord>();
+
+    for (const item of db.dailyResults) {
+      const normDate = extractIsoDate(item.result_date);
+      if (!normDate || normDate < DB_START_DATE || !item.market_name || !item.result) continue;
+      const key = `${item.market_name.trim().toLowerCase()}|${normDate}`;
+      mergedMap.set(key, {
+        ...item,
+        market_name: item.market_name.trim(),
+        result_date: normDate,
+        result: String(item.result),
+        result_number: String(item.result_number || item.result)
+      });
+    }
+
+    // Merge current live market numbers for today/yesterday so charts & grids match home page
+    for (const m of db.markets) {
+      const todayRes = m.today_number ? String(m.today_number) : null;
+      const yestRes = m.yesterday_number ? String(m.yesterday_number) : null;
+
+      if (m.market_name && todayRes && todayRes !== 'XX' && todayRes !== '--') {
+        const keyToday = `${m.market_name.trim().toLowerCase()}|${istDateStr}`;
+        if (!mergedMap.has(keyToday)) {
+          mergedMap.set(keyToday, {
+            id: `live-today-${m.id}`,
+            market_id: m.id,
+            market_name: m.market_name.trim(),
+            result_date: istDateStr,
+            result: todayRes,
+            result_number: todayRes,
+            draw_time: m.draw_time,
+            created_at: m.created_at,
+            updated_at: m.updated_at
+          });
+        }
+      }
+
+      if (m.market_name && yestRes && yestRes !== 'XX' && yestRes !== '--') {
+        const keyYest = `${m.market_name.trim().toLowerCase()}|${prevIstDateStr}`;
+        if (!mergedMap.has(keyYest)) {
+          mergedMap.set(keyYest, {
+            id: `live-yest-${m.id}`,
+            market_id: m.id,
+            market_name: m.market_name.trim(),
+            result_date: prevIstDateStr,
+            result: yestRes,
+            result_number: yestRes,
+            draw_time: m.draw_time,
+            created_at: m.created_at,
+            updated_at: m.updated_at
+          });
+        }
+      }
+    }
+
+    const list = Array.from(mergedMap.values()).sort((a, b) =>
+      String(b.result_date || '').localeCompare(String(a.result_date || ''))
+    );
+    res.json({ results: list });
+  });
+
+  app.get('/api/daily-results', (req, res) => {
+    const dateParam = extractIsoDate(req.query.date);
+    if (!dateParam || dateParam < DB_START_DATE) {
+      res.json({ results: {} });
+      return;
+    }
+    const db = readDb();
+    const { istDateStr, prevIstDateStr } = getISTDateTime();
+    const out: Record<string, string> = {};
+
+    for (const item of db.dailyResults) {
+      if (extractIsoDate(item.result_date) === dateParam && item.market_name && item.result) {
+        out[item.market_name] = String(item.result);
+      }
+    }
+
+    if (dateParam === istDateStr || dateParam === prevIstDateStr) {
+      for (const m of db.markets) {
+        const val = dateParam === istDateStr ? m.today_number : m.yesterday_number;
+        if (m.market_name && val && !out[m.market_name]) {
+          out[m.market_name] = String(val);
+        }
+      }
+    }
+
+    res.json({ results: out });
+  });
+
+  app.get('/api/market-history', (req, res) => {
+    const marketName = typeof req.query.market === 'string' ? req.query.market.trim() : '';
+    const yearMonth = typeof req.query.month === 'string' ? req.query.month.trim() : 'ALL';
+    const marketId = typeof req.query.marketId === 'string' ? req.query.marketId.trim() : '';
+    const isAllMarkets = !marketName || marketName.toUpperCase() === 'ALL';
+
+    const db = readDb();
+    const historyMap = new Map<string, DailyResultRecord>();
+
+    for (const item of db.dailyResults) {
+      const normDate = extractIsoDate(item.result_date);
+      if (!normDate || normDate < DB_START_DATE || !item.result) continue;
+      if (yearMonth !== 'ALL' && /^\d{4}-\d{2}$/.test(yearMonth) && !normDate.startsWith(yearMonth)) {
+        continue;
+      }
+      const matchesMarket =
+        isAllMarkets ||
+        (marketId && item.market_id && String(item.market_id) === marketId) ||
+        item.market_name.trim().toLowerCase() === marketName.toLowerCase();
+      if (!matchesMarket) continue;
+
+      const key = isAllMarkets ? `${item.market_name.trim().toLowerCase()}|${normDate}` : normDate;
+      historyMap.set(key, {
+        ...item,
+        result_date: normDate
+      });
+    }
+
+    const list = Array.from(historyMap.values()).sort((a, b) =>
+      String(b.result_date || '').localeCompare(String(a.result_date || ''))
+    );
+    res.json({ history: list });
+  });
+
+  // ---------------- OWNER-ONLY AUTH API ----------------
+
+  app.get('/api/admin/auth-status', (req, res) => {
+    const session = getRequestSession(req);
+    const setupRequired = !isAuthConfigured();
+    if (session) {
+      res.json({
+        authenticated: true,
+        setupRequired,
+        envManaged: isEnvPasswordConfigured(),
+        email: session.email
+      });
+    } else {
+      res.json({
+        authenticated: false,
+        setupRequired,
+        envManaged: isEnvPasswordConfigured()
+      });
+    }
+  });
+
+  app.post('/api/admin/setup', (req, res) => {
+    if (isAuthConfigured()) {
+      res.status(403).json({ error: 'Owner account is already activated. Please sign in.' });
+      return;
+    }
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!email || email !== OWNER_EMAIL) {
+      res.status(403).json({ error: 'Only the authorized website owner email can activate this page.' });
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = crypto.scryptSync(password, salt, 64).toString('hex');
+    const nowIso = new Date().toISOString();
+    const record: StoredAdminAuth = {
+      email: OWNER_EMAIL,
+      salt,
+      passwordHash,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    atomicWriteJson(AUTH_FILE, record, 0o600);
+    const token = signSessionToken(OWNER_EMAIL);
+    setSessionCookie(req, res, token);
+    res.json({ ok: true, token, email: OWNER_EMAIL });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const ip = getClientIp(req);
+    const rate = checkRateLimit(ip);
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Too many failed attempts. Please wait ${rate.retryAfterSec} seconds and try again.`
+      });
+      return;
+    }
+
+    if (!isAuthConfigured()) {
+      res.status(400).json({ error: 'Owner account setup is required first.' });
+      return;
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!email || !password) {
+      recordFailedLogin(ip);
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    let valid = email === OWNER_EMAIL;
+    if (valid) {
+      if (isEnvPasswordConfigured()) {
+        valid = verifyEnvPassword(password, process.env.ADMIN_PASSWORD!.trim());
+      } else {
+        const stored = readStoredAdminAuth();
+        valid = Boolean(stored && verifyPasswordHash(password, stored.salt, stored.passwordHash));
+      }
+    }
+
+    if (!valid) {
+      recordFailedLogin(ip);
+      res.status(401).json({ error: 'Invalid owner credentials.' });
+      return;
+    }
+
+    clearLoginAttempts(ip);
+    const token = signSessionToken(OWNER_EMAIL);
+    setSessionCookie(req, res, token);
+    res.json({ ok: true, token, email: OWNER_EMAIL });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/change-password', requireAdminAuth, (req, res) => {
+    if (isEnvPasswordConfigured()) {
+      res.status(400).json({ error: 'Admin password is managed by server environment variable.' });
+      return;
+    }
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+    const stored = readStoredAdminAuth();
+    if (!stored || !verifyPasswordHash(currentPassword, stored.salt, stored.passwordHash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = crypto.scryptSync(newPassword, salt, 64).toString('hex');
+    atomicWriteJson(
+      AUTH_FILE,
+      {
+        ...stored,
+        salt,
+        passwordHash,
+        updatedAt: new Date().toISOString()
+      },
+      0o600
+    );
+    res.json({ ok: true });
+  });
+
+  // ---------------- OWNER-ONLY RESULT MUTATION API ----------------
+
+  app.post('/api/admin/markets', requireAdminAuth, async (req, res) => {
+    try {
+      const marketName = typeof req.body?.market_name === 'string' ? req.body.market_name.trim() : '';
+      if (!marketName || marketName.length > 80) {
+        res.status(400).json({ error: 'Market name is required (max 80 chars).' });
+        return;
+      }
+
+      const todayNum = sanitizeResultNumber(req.body?.today_number ?? req.body?.first_number);
+      const yesterdayNum = sanitizeResultNumber(req.body?.yesterday_number ?? req.body?.second_number);
+      const drawTime =
+        typeof req.body?.draw_time === 'string' && req.body.draw_time.trim()
+          ? req.body.draw_time.trim().slice(0, 30)
+          : '12:00 PM';
+      const chartUrl =
+        typeof req.body?.record_chart_url === 'string' && req.body.record_chart_url.trim()
+          ? req.body.record_chart_url.trim().slice(0, 300)
+          : '#';
+      const status = req.body?.status === 'Hidden' ? 'Hidden' : 'Active';
+      const isHighlighted = Boolean(
+        req.body?.highlighted_yellow ?? req.body?.highlight_yellow ?? req.body?.is_highlighted
+      );
+      const { istDateStr, prevIstDateStr } = getISTDateTime();
+      const nowIso = new Date().toISOString();
+
+      const created = await withDbWrite((db) => {
+        const duplicate = db.markets.find(
+          (m) => m.market_name.trim().toLowerCase() === marketName.toLowerCase()
+        );
+        if (duplicate) {
+          throw new Error(`Market "${marketName}" already exists.`);
+        }
+        const record: MarketRecord = {
+          id: `m-${crypto.randomUUID()}`,
+          market_name: marketName,
+          today_number: todayNum,
+          yesterday_number: yesterdayNum,
+          first_number: todayNum,
+          second_number: yesterdayNum,
+          draw_time: drawTime,
+          record_chart_url: chartUrl,
+          status,
+          highlighted_yellow: isHighlighted,
+          highlight_yellow: isHighlighted,
+          is_highlighted: isHighlighted,
+          last_shifted_date: formatShiftedDate(req.body?.last_shifted_date) || istDateStr,
+          created_at: nowIso,
+          updated_at: nowIso
+        };
+        db.markets.push(record);
+        if (todayNum) {
+          upsertDailyResultInDb(db, record.market_name, istDateStr, todayNum, record.id, record.draw_time);
+        }
+        if (yesterdayNum) {
+          upsertDailyResultInDb(db, record.market_name, prevIstDateStr, yesterdayNum, record.id, record.draw_time);
+        }
+        return record;
+      });
+
+      const normalized = normalizeMarketForApi(created);
+      broadcastSseChange('INSERT', 'results', normalized);
+      res.status(201).json({ market: normalized });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to create market.';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.put('/api/admin/markets/:id', requireAdminAuth, async (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const marketName = typeof req.body?.market_name === 'string' ? req.body.market_name.trim() : '';
+      if (!marketName || marketName.length > 80) {
+        res.status(400).json({ error: 'Market name is required (max 80 chars).' });
+        return;
+      }
+
+      const todayNum = sanitizeResultNumber(req.body?.today_number ?? req.body?.first_number);
+      const yesterdayNum = sanitizeResultNumber(req.body?.yesterday_number ?? req.body?.second_number);
+      const drawTime =
+        typeof req.body?.draw_time === 'string' && req.body.draw_time.trim()
+          ? req.body.draw_time.trim().slice(0, 30)
+          : '12:00 PM';
+      const chartUrl =
+        typeof req.body?.record_chart_url === 'string' && req.body.record_chart_url.trim()
+          ? req.body.record_chart_url.trim().slice(0, 300)
+          : '#';
+      const status = req.body?.status === 'Hidden' ? 'Hidden' : 'Active';
+      const isHighlighted = Boolean(
+        req.body?.highlighted_yellow ?? req.body?.highlight_yellow ?? req.body?.is_highlighted
+      );
+      const { istDateStr, prevIstDateStr } = getISTDateTime();
+
+      const updated = await withDbWrite((db) => {
+        const idx = db.markets.findIndex((m) => String(m.id) === id);
+        if (idx === -1) return null;
+        const existing = db.markets[idx];
+        const nextRec: MarketRecord = {
+          ...existing,
+          market_name: marketName,
+          today_number: todayNum,
+          yesterday_number: yesterdayNum,
+          first_number: todayNum,
+          second_number: yesterdayNum,
+          draw_time: drawTime,
+          record_chart_url: chartUrl,
+          status,
+          highlighted_yellow: isHighlighted,
+          highlight_yellow: isHighlighted,
+          is_highlighted: isHighlighted,
+          last_shifted_date: formatShiftedDate(req.body?.last_shifted_date) || existing.last_shifted_date || istDateStr,
+          updated_at: new Date().toISOString()
+        };
+        db.markets[idx] = nextRec;
+
+        if (todayNum) {
+          upsertDailyResultInDb(db, nextRec.market_name, istDateStr, todayNum, nextRec.id, nextRec.draw_time);
+        }
+        if (yesterdayNum) {
+          upsertDailyResultInDb(db, nextRec.market_name, prevIstDateStr, yesterdayNum, nextRec.id, nextRec.draw_time);
+        }
+        return nextRec;
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'Market not found.' });
+        return;
+      }
+
+      const normalized = normalizeMarketForApi(updated);
+      broadcastSseChange('UPDATE', 'results', normalized);
+      res.json({ market: normalized });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update market.';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/admin/markets/:id', requireAdminAuth, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const deleted = await withDbWrite((db) => {
+      const idx = db.markets.findIndex((m) => String(m.id) === id);
+      if (idx === -1) return null;
+      const [removed] = db.markets.splice(idx, 1);
+      return removed;
+    });
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Market not found.' });
+      return;
+    }
+
+    broadcastSseChange('DELETE', 'results', { id: deleted.id, market_name: deleted.market_name });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/daily-result', requireAdminAuth, async (req, res) => {
+    try {
+      const marketName = typeof req.body?.market_name === 'string' ? req.body.market_name.trim() : '';
+      const resultDate = extractIsoDate(req.body?.result_date);
+      const rawNum = req.body?.result_number ?? req.body?.result;
+      const numVal = sanitizeResultNumber(rawNum);
+      const marketId = typeof req.body?.market_id === 'string' ? req.body.market_id.trim() : null;
+
+      if (!marketName || !resultDate) {
+        res.status(400).json({ error: 'Market name and valid YYYY-MM-DD date are required.' });
+        return;
+      }
+      if (resultDate < DB_START_DATE) {
+        res.status(400).json({ error: `Date must be on or after ${DB_START_DATE}.` });
+        return;
+      }
+
+      const { istDateStr, prevIstDateStr } = getISTDateTime();
+
+      const outcome = await withDbWrite((db) => {
+        const matchedMarket = db.markets.find(
+          (m) =>
+            (marketId && String(m.id) === marketId) ||
+            m.market_name.trim().toLowerCase() === marketName.toLowerCase()
+        );
+
+        let savedDaily: DailyResultRecord | null = null;
+        if (numVal !== null) {
+          savedDaily = upsertDailyResultInDb(
+            db,
+            matchedMarket ? matchedMarket.market_name : marketName,
+            resultDate,
+            numVal,
+            matchedMarket ? matchedMarket.id : marketId,
+            matchedMarket ? matchedMarket.draw_time : null
+          );
+        } else {
+          // Clear result for that date if explicitly set to blank/XX
+          db.dailyResults = db.dailyResults.filter(
+            (r) =>
+              !(
+                r.result_date === resultDate &&
+                r.market_name.trim().toLowerCase() === marketName.toLowerCase()
+              )
+          );
+        }
+
+        if (matchedMarket) {
+          if (resultDate === istDateStr) {
+            matchedMarket.today_number = numVal;
+            matchedMarket.first_number = numVal;
+            matchedMarket.last_shifted_date = istDateStr;
+            matchedMarket.updated_at = new Date().toISOString();
+          } else if (resultDate === prevIstDateStr) {
+            matchedMarket.yesterday_number = numVal;
+            matchedMarket.second_number = numVal;
+            matchedMarket.updated_at = new Date().toISOString();
+          }
+        }
+
+        return { savedDaily, matchedMarket };
+      });
+
+      if (outcome.matchedMarket) {
+        broadcastSseChange('UPDATE', 'results', normalizeMarketForApi(outcome.matchedMarket));
+      }
+      if (outcome.savedDaily) {
+        broadcastSseChange('UPDATE', 'all_results', outcome.savedDaily);
+      } else {
+        broadcastSseChange('DELETE', 'all_results', {
+          market_name: marketName,
+          result_date: resultDate
+        });
+      }
+
+      res.json({
+        ok: true,
+        dailyResult: outcome.savedDaily,
+        market: outcome.matchedMarket ? normalizeMarketForApi(outcome.matchedMarket) : null
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save daily result.';
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/admin/seed-defaults', requireAdminAuth, async (_req, res) => {
+    const added = await withDbWrite((db) => {
+      const defaults = createSeedMarkets();
+      const inserted: MarketRecord[] = [];
+      for (const def of defaults) {
+        const exists = db.markets.some(
+          (m) => m.market_name.trim().toLowerCase() === def.market_name.trim().toLowerCase()
+        );
+        if (!exists) {
+          db.markets.push(def);
+          inserted.push(def);
+        }
+      }
+      return inserted;
+    });
+
+    for (const m of added) {
+      broadcastSseChange('INSERT', 'results', normalizeMarketForApi(m));
+    }
+    res.json({ ok: true, addedCount: added.length });
+  });
+
+  app.post('/api/admin/reset-history', requireAdminAuth, async (req, res) => {
+    const resetCurrent = Boolean(req.body?.resetCurrentNumbers);
+    await withDbWrite((db) => {
+      db.dailyResults = [];
+      if (resetCurrent) {
+        const nowIso = new Date().toISOString();
+        for (const m of db.markets) {
+          m.today_number = null;
+          m.yesterday_number = null;
+          m.first_number = null;
+          m.second_number = null;
+          m.updated_at = nowIso;
+        }
+      }
+    });
+    broadcastSseChange('UPDATE', 'all_results', null);
+    res.json({ ok: true });
+  });
+
+  // ---------------- HTML & VITE ROUTING ----------------
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'mpa'
+    });
+
+    // Clean URL rewrites before Vite serves HTML files
+    app.use((req, _res, next) => {
+      const rawUrl = req.url || '';
+      const pathOnly = rawUrl.split('?')[0];
+      if (
+        pathOnly &&
+        pathOnly !== '/' &&
+        pathOnly !== '/index.html' &&
+        !pathOnly.startsWith('/api') &&
+        !pathOnly.startsWith('/src') &&
+        !pathOnly.startsWith('/@') &&
+        !pathOnly.startsWith('/node_modules') &&
+        !pathOnly.startsWith('/assets') &&
+        !pathOnly.startsWith('/public') &&
+        !pathOnly.includes('.')
+      ) {
+        const query = rawUrl.includes('?') ? rawUrl.substring(rawUrl.indexOf('?')) : '';
+        const slugFile = pathOnly.replace(/^\/+/, '').replace(/\/+$/, '') + '.html';
+        const targetHtmlFile = path.resolve(__dirname, slugFile);
+        if (fs.existsSync(targetHtmlFile)) {
+          req.url = `/${slugFile}${query}`;
+        } else {
+          req.url = `/chart.html${query}`;
+        }
+      }
+      next();
+    });
+
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (req, res) => {
+      const pathOnly = req.path.replace(/^\/+/, '').replace(/\/+$/, '');
+      if (!pathOnly) {
+        res.sendFile(path.join(distDir, 'index.html'));
+        return;
+      }
+      const exactFile = path.join(distDir, pathOnly);
+      if (fs.existsSync(exactFile) && fs.statSync(exactFile).isFile()) {
+        res.sendFile(exactFile);
+        return;
+      }
+      const htmlFile = path.join(distDir, `${pathOnly}.html`);
+      if (fs.existsSync(htmlFile)) {
+        res.sendFile(htmlFile);
+        return;
+      }
+      res.sendFile(path.join(distDir, 'chart.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NEW GAZIABAD RESULTS server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
