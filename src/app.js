@@ -358,8 +358,12 @@ export async function initApp() {
   await loadMarketsData(true);
 }
 
+let latestLoadSeq = 0;
+
 // Fetch and render markets
 async function loadMarketsData(showLoader = true) {
+  const loadSeq = ++latestLoadSeq;
+
   if (!navigator.onLine) {
     showErrorState('No Internet Connection');
     showToast('No Internet Connection', 'error');
@@ -388,6 +392,9 @@ async function loadMarketsData(showLoader = true) {
       fetchMarkets(),
       fetchAllResults()
     ]);
+
+    if (loadSeq !== latestLoadSeq) return;
+
     allMarkets = markets || [];
     allResults = historicalResults || [];
 
@@ -399,6 +406,7 @@ async function loadMarketsData(showLoader = true) {
           fetchMarkets(),
           fetchAllResults()
         ]);
+        if (loadSeq !== latestLoadSeq) return;
         allMarkets = freshMarkets || [];
         allResults = freshResults || [];
       }
@@ -406,6 +414,7 @@ async function loadMarketsData(showLoader = true) {
       console.warn('Auto-shift check notice:', shiftErr);
     }
 
+    if (loadSeq !== latestLoadSeq) return;
     isLoading = false;
 
     // Update notifications with current markets list
@@ -419,6 +428,7 @@ async function loadMarketsData(showLoader = true) {
     startFooterClock();
     startAutoShiftTicker();
   } catch (err) {
+    if (loadSeq !== latestLoadSeq) return;
     console.error('Failed to load markets:', err);
     isLoading = false;
     showErrorState('Unable to connect to database.');
@@ -814,7 +824,7 @@ function renderMarketCards(markets, dateResultsMap, prevDateResultsMap, shouldAn
 
   markets.forEach((market, index) => {
     const card = document.createElement('div');
-    const isYellow = Boolean(market.highlighted_yellow || market.highlight_yellow);
+    const isYellow = Boolean(market.highlighted_yellow || market.highlight_yellow || market.is_highlighted);
 
     // If highlighted_yellow is true in DB, render highlighted yellow card. Otherwise render standard white card.
     const cardBgClass = isYellow

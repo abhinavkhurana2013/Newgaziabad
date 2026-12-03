@@ -361,7 +361,9 @@ async function fetchJsonWithRetry(url, retries = 3) {
   let lastErr = null;
   for (let attempt = 0; attempt < retries; attempt++) {
     try {
-      const res = await fetch(url, { cache: 'no-store' });
+      const sep = url.includes('?') ? '&' : '?';
+      const bustUrl = `${url}${sep}_ts=${Date.now()}`;
+      const res = await fetch(bustUrl, { cache: 'no-store' });
       const contentType = res.headers.get('content-type') || '';
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
