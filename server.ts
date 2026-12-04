@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
-import { createApiApp, runAutoShiftISTIfNeeded } from './lib/api-app.js';
+import { createApiApp } from './lib/api-app.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -75,9 +75,6 @@ async function startServer() {
     });
   }
 
-  setInterval(() => {
-    runAutoShiftISTIfNeeded().catch((e) => console.error('[IST AutoShift Error]:', e));
-  }, 60 * 1000);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NEW GAZIABAD RESULTS server listening on http://0.0.0.0:${PORT}`);

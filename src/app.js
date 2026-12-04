@@ -353,6 +353,11 @@ export async function initApp() {
     if (document.visibilityState === 'visible') triggerFocusSync();
   });
   window.addEventListener('focus', triggerFocusSync);
+  setInterval(() => {
+    if (!document.hidden && navigator.onLine && !isLoading) {
+      loadMarketsData(false);
+    }
+  }, 15000);
 
   // Initial data load
   await loadMarketsData(true);

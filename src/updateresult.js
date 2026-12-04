@@ -1,12 +1,16 @@
 import './index.css';
+import { APPS_SCRIPT_CODE } from './apps-script-code.js';
 import {
-  observeAdminAuthState,
-  signInWithAdminGoogle,
   getAdminAuthStatus,
-  setupOwnerAccount,
-  loginAdmin,
-  logoutAdmin,
+  setupAdminPassword,
+  loginAdminPassword,
+  logoutAdminSession,
   changeAdminPassword,
+  getAppsScriptConfig,
+  connectAppsScriptUrl,
+  disconnectAppsScript,
+  testAppsScriptConnection,
+  executeAutoShiftIST,
   fetchMarkets,
   fetchDailyResultsForDate,
   addMarket,
@@ -14,8 +18,6 @@ import {
   deleteMarket,
   saveDailyResultRecord,
   seedDefaultMarkets,
-  seedDefaultMarketsIfEmpty,
-  executeAutoShiftIST,
   clearAllHistoricalAndMonthlyResults,
   onRealtimeChange,
   getTodayIsoDateStr,
@@ -42,7 +44,9 @@ let selectedQuickDate = getTodayIsoDateStr();
 let selectedDateMap = new Map();
 let editingMarketId = null;
 let pendingDeleteMarket = null;
-let isEnvManaged = false;
+let isEnvManagedAuth = false;
+let activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: false };
+let confirmResolver = null;
 
 function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
@@ -72,7 +76,51 @@ function showToast(message, type = 'info') {
   setTimeout(() => {
     toast.classList.add('opacity-0', 'translate-y-2');
     setTimeout(() => toast.remove(), 250);
-  }, 3500);
+  }, 3800);
+}
+
+function confirmAction(title, message, confirmLabel = 'Confirm Update') {
+  const modal = document.getElementById('sheets-confirm-modal');
+  const titleEl = document.getElementById('sheets-confirm-title');
+  const msgEl = document.getElementById('sheets-confirm-message');
+  const okBtn = document.getElementById('sheets-confirm-ok-btn');
+
+  if (!modal || !titleEl || !msgEl || !okBtn) {
+    return Promise.resolve(false);
+  }
+
+  if (confirmResolver) {
+    confirmResolver(false);
+    confirmResolver = null;
+  }
+
+  titleEl.textContent = title;
+  msgEl.textContent = message;
+  okBtn.textContent = confirmLabel;
+  modal.classList.remove('hidden');
+
+  return new Promise((resolve) => {
+    confirmResolver = resolve;
+  });
+}
+
+function resolveConfirmModal(accepted) {
+  const modal = document.getElementById('sheets-confirm-modal');
+  if (modal) modal.classList.add('hidden');
+  if (confirmResolver) {
+    const fn = confirmResolver;
+    confirmResolver = null;
+    fn(Boolean(accepted));
+  }
+}
+
+function handlePotentialSessionExpiry(err) {
+  if (err && err.status === 401) {
+    showToast('Session expired. Please unlock the panel again.', 'error');
+    evaluateGate();
+    return true;
+  }
+  return false;
 }
 
 function parseTimeToMinutes(timeStr) {
@@ -126,10 +174,9 @@ function isMarketOverdue(market, currentISTMinutes) {
 function showScreen(screenId) {
   const screens = [
     'auth-loading-screen',
-    'owner-google-signin-screen',
-    'owner-denied-screen',
     'owner-setup-screen',
     'owner-login-screen',
+    'script-setup-screen',
     'admin-workspace'
   ];
   screens.forEach((id) => {
@@ -159,6 +206,31 @@ function startIstClock() {
   };
   update();
   setInterval(update, 1000);
+}
+
+function updateConnectedBannerUI() {
+  const titleEl = document.getElementById('connected-sheet-title');
+  const urlEl = document.getElementById('connected-script-url-text');
+  const openLinkEl = document.getElementById('open-google-sheet-link');
+  const badgeEl = document.getElementById('script-status-badge');
+
+  if (titleEl) {
+    titleEl.textContent = activeScriptMeta.spreadsheetName || 'Google Sheet Database';
+  }
+  if (urlEl) {
+    urlEl.textContent = activeScriptMeta.appsScriptUrl || '';
+  }
+  if (openLinkEl) {
+    if (activeScriptMeta.spreadsheetId) {
+      openLinkEl.href = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(activeScriptMeta.spreadsheetId)}/edit`;
+      openLinkEl.classList.remove('hidden');
+    } else {
+      openLinkEl.classList.add('hidden');
+    }
+  }
+  if (badgeEl) {
+    badgeEl.textContent = activeScriptMeta.appsScriptUrl ? 'Connected' : 'Not Connected';
+  }
 }
 
 async function refreshWorkspaceData() {
@@ -338,16 +410,19 @@ function renderQuickUpdaterTable() {
 
 async function publishSingleRow(market, inputEl, btnEl) {
   const val = inputEl.value.trim();
+  const displayDate = formatDbDateToDisplay(selectedQuickDate);
   btnEl.disabled = true;
   const prevText = btnEl.textContent;
   btnEl.textContent = 'Saving...';
 
   try {
     await saveDailyResultRecord(market.market_name, selectedQuickDate, val, market.id);
-    showToast(`${market.market_name} updated (${val || 'XX'}) for ${formatDbDateToDisplay(selectedQuickDate)}`, 'success');
+    showToast(`${market.market_name} updated (${val || 'XX'}) for ${displayDate}`, 'success');
     await refreshWorkspaceData();
   } catch (err) {
-    showToast(err.message || 'Failed to update result', 'error');
+    if (!handlePotentialSessionExpiry(err)) {
+      showToast(err.message || 'Failed to update result', 'error');
+    }
   } finally {
     btnEl.disabled = false;
     btnEl.textContent = prevText;
@@ -377,10 +452,12 @@ async function publishAllChangedRows() {
         inp.dataset.marketId
       );
     }
-    showToast(`Saved ${changed.length} result update(s)!`, 'success');
+    showToast(`Saved ${changed.length} result update(s) to Google Sheet!`, 'success');
     await refreshWorkspaceData();
   } catch (err) {
-    showToast(err.message || 'Failed while saving results', 'error');
+    if (!handlePotentialSessionExpiry(err)) {
+      showToast(err.message || 'Failed while saving results', 'error');
+    }
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -538,7 +615,257 @@ function renderPresetsList() {
   });
 }
 
-function attachWorkspaceListeners() {
+async function copyAppsScriptToClipboard() {
+  try {
+    await navigator.clipboard.writeText(APPS_SCRIPT_CODE);
+    showToast('Apps Script code copied to clipboard!', 'success');
+  } catch {
+    showToast('Unable to auto-copy. Expand and select the script manually.', 'info');
+  }
+}
+
+async function enterWorkspaceOrScriptSetup() {
+  try {
+    const cfg = await getAppsScriptConfig();
+    if (!cfg.connected) {
+      activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: Boolean(cfg.envManaged) };
+      showScreen('script-setup-screen');
+      return;
+    }
+
+    activeScriptMeta = {
+      appsScriptUrl: cfg.appsScriptUrl || '',
+      spreadsheetName: cfg.spreadsheetName || 'Google Sheet Database',
+      spreadsheetId: cfg.spreadsheetId || '',
+      envManaged: Boolean(cfg.envManaged)
+    };
+
+    const changePwdBtn = document.getElementById('open-change-pwd-btn');
+    if (changePwdBtn) {
+      if (isEnvManagedAuth) changePwdBtn.classList.add('hidden');
+      else changePwdBtn.classList.remove('hidden');
+    }
+
+    showScreen('admin-workspace');
+    updateConnectedBannerUI();
+    startIstClock();
+
+    try {
+      await executeAutoShiftIST();
+    } catch {
+      // non-fatal
+    }
+
+    await refreshWorkspaceData();
+  } catch (err) {
+    if (!handlePotentialSessionExpiry(err)) {
+      showToast(err.message || 'Unable to load Apps Script configuration.', 'error');
+    }
+  }
+}
+
+async function evaluateGate() {
+  try {
+    const status = await getAdminAuthStatus();
+    isEnvManagedAuth = Boolean(status.envManaged);
+    if (status.authenticated) {
+      await enterWorkspaceOrScriptSetup();
+    } else if (status.setupRequired) {
+      showScreen('owner-setup-screen');
+    } else {
+      showScreen('owner-login-screen');
+    }
+  } catch (err) {
+    showScreen('owner-login-screen');
+    showToast(err?.message || 'Unable to check admin status.', 'error');
+  }
+}
+
+function attachListeners() {
+  // Populate script preview text nodes safely
+  const inlineCodeEl = document.getElementById('apps-script-code-preview');
+  const modalCodeEl = document.getElementById('modal-script-code-content');
+  if (inlineCodeEl) inlineCodeEl.textContent = APPS_SCRIPT_CODE;
+  if (modalCodeEl) modalCodeEl.textContent = APPS_SCRIPT_CODE;
+
+  // Password show/hide toggles
+  document.querySelectorAll('.toggle-pwd-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-toggle-pwd');
+      const input = targetId ? document.getElementById(targetId) : null;
+      if (!input) return;
+      const isHidden = input.type === 'password';
+      input.type = isHidden ? 'text' : 'password';
+      btn.textContent = isHidden ? 'Hide' : 'Show';
+    });
+  });
+
+  // First-time Admin Password setup
+  document.getElementById('owner-setup-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errBox = document.getElementById('setup-error-box');
+    const btn = document.getElementById('setup-submit-btn');
+    const pwdInput = document.getElementById('setup-password-input');
+    const pwd = pwdInput.value.trim();
+    errBox.classList.add('hidden');
+
+    if (pwd.length < 6) {
+      errBox.textContent = 'Password must be at least 6 characters.';
+      errBox.classList.remove('hidden');
+      return;
+    }
+
+    btn.disabled = true;
+    try {
+      await setupAdminPassword(pwd);
+      pwdInput.value = '';
+      showToast('Admin password saved!', 'success');
+      await enterWorkspaceOrScriptSetup();
+    } catch (err) {
+      errBox.textContent = err.message || 'Setup failed.';
+      errBox.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Admin Login
+  document.getElementById('owner-login-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errBox = document.getElementById('login-error-box');
+    const btn = document.getElementById('login-submit-btn');
+    const pwdInput = document.getElementById('login-password-input');
+    const pwd = pwdInput.value.trim();
+    errBox.classList.add('hidden');
+
+    btn.disabled = true;
+    try {
+      await loginAdminPassword(pwd);
+      pwdInput.value = '';
+      showToast('Unlocked!', 'success');
+      await enterWorkspaceOrScriptSetup();
+    } catch (err) {
+      errBox.textContent = err.message || 'Incorrect password.';
+      errBox.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Lock / Sign out buttons
+  document.querySelectorAll('.admin-signout-action').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await logoutAdminSession();
+      showToast('Panel locked.', 'info');
+      await evaluateGate();
+    });
+  });
+
+  // Copy & toggle Apps Script Code
+  document.getElementById('copy-apps-script-btn')?.addEventListener('click', copyAppsScriptToClipboard);
+  document.getElementById('modal-copy-script-btn')?.addEventListener('click', copyAppsScriptToClipboard);
+
+  document.getElementById('toggle-apps-script-preview-btn')?.addEventListener('click', () => {
+    const pre = document.getElementById('apps-script-code-preview');
+    const btn = document.getElementById('toggle-apps-script-preview-btn');
+    if (!pre || !btn) return;
+    const hidden = pre.classList.contains('hidden');
+    pre.classList.toggle('hidden', !hidden);
+    btn.textContent = hidden ? 'Hide Code' : 'Show Code';
+  });
+
+  document.getElementById('view-script-code-btn')?.addEventListener('click', () => {
+    document.getElementById('apps-script-modal')?.classList.remove('hidden');
+  });
+  document.getElementById('close-script-modal-btn')?.addEventListener('click', () => {
+    document.getElementById('apps-script-modal')?.classList.add('hidden');
+  });
+
+  // Connect Apps Script Form
+  document.getElementById('connect-apps-script-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const urlInput = document.getElementById('apps-script-url-input');
+    const secretInput = document.getElementById('apps-script-secret-input');
+    const errBox = document.getElementById('script-setup-error-box');
+    const btn = document.getElementById('connect-apps-script-btn');
+
+    if (errBox) errBox.classList.add('hidden');
+    const scriptUrl = urlInput?.value.trim() || '';
+    const secret = secretInput?.value.trim() || '';
+
+    btn.disabled = true;
+    btn.textContent = 'Connecting & Initializing Sheet...';
+
+    try {
+      const res = await connectAppsScriptUrl(scriptUrl, secret);
+      if (urlInput) urlInput.value = '';
+      if (secretInput) secretInput.value = '';
+      showToast(`Connected to "${res.spreadsheetName || 'Google Sheet'}"!`, 'success');
+      await enterWorkspaceOrScriptSetup();
+    } catch (err) {
+      if (!handlePotentialSessionExpiry(err)) {
+        if (errBox) {
+          errBox.textContent = err.message || 'Could not connect Apps Script URL.';
+          errBox.classList.remove('hidden');
+        }
+        showToast(err.message || 'Connection failed.', 'error');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Test & Connect Google Sheet';
+    }
+  });
+
+  // Test Connection
+  document.getElementById('test-script-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('test-script-btn');
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+    try {
+      const res = await testAppsScriptConnection();
+      activeScriptMeta.spreadsheetName = res.spreadsheetName || activeScriptMeta.spreadsheetName;
+      activeScriptMeta.spreadsheetId = res.spreadsheetId || activeScriptMeta.spreadsheetId;
+      updateConnectedBannerUI();
+      showToast(`Connected OK: "${res.spreadsheetName}" (${res.marketsCount} markets)`, 'success');
+    } catch (err) {
+      if (!handlePotentialSessionExpiry(err)) {
+        showToast(err.message || 'Connection test failed.', 'error');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Test Connection';
+    }
+  });
+
+  // Disconnect Sheet
+  document.getElementById('banner-disconnect-sheet-btn')?.addEventListener('click', async () => {
+    const confirmed = await confirmAction(
+      'Disconnect Current Google Sheet?',
+      'This will disconnect the current Google Apps Script URL so you can create and connect a new Google Sheet.',
+      'Disconnect Sheet'
+    );
+    if (!confirmed) return;
+
+    try {
+      await disconnectAppsScript();
+      activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: false };
+      showToast('Google Sheet disconnected. Ready to connect your new sheet.', 'success');
+      showScreen('script-setup-screen');
+    } catch (err) {
+      if (!handlePotentialSessionExpiry(err)) {
+        showToast(err.message || 'Failed to disconnect sheet.', 'error');
+      }
+    }
+  });
+
+  // Confirm modal actions
+  document.getElementById('sheets-confirm-cancel-btn')?.addEventListener('click', () => {
+    resolveConfirmModal(false);
+  });
+  document.getElementById('sheets-confirm-ok-btn')?.addEventListener('click', () => {
+    resolveConfirmModal(true);
+  });
+
   // Quick date picker
   const dateInput = document.getElementById('quick-result-date-input');
   dateInput?.addEventListener('change', async () => {
@@ -591,11 +918,13 @@ function attachWorkspaceListeners() {
       resetMarketForm();
       await refreshWorkspaceData();
     } catch (err) {
-      if (errBox) {
-        errBox.textContent = err.message || 'Failed to save market.';
-        errBox.classList.remove('hidden');
+      if (!handlePotentialSessionExpiry(err)) {
+        if (errBox) {
+          errBox.textContent = err.message || 'Failed to save market.';
+          errBox.classList.remove('hidden');
+        }
+        showToast(err.message || 'Failed to save market.', 'error');
       }
-      showToast(err.message || 'Failed to save market.', 'error');
     } finally {
       submitBtn.disabled = false;
     }
@@ -624,7 +953,9 @@ function attachWorkspaceListeners() {
       if (editingMarketId === target.id) resetMarketForm();
       await refreshWorkspaceData();
     } catch (err) {
-      showToast(err.message || 'Delete failed', 'error');
+      if (!handlePotentialSessionExpiry(err)) {
+        showToast(err.message || 'Delete failed', 'error');
+      }
     }
   });
 
@@ -638,7 +969,9 @@ function attachWorkspaceListeners() {
       );
       await refreshWorkspaceData();
     } catch (err) {
-      showToast(err.message || 'Restore failed', 'error');
+      if (!handlePotentialSessionExpiry(err)) {
+        showToast(err.message || 'Restore failed', 'error');
+      }
     }
   });
 
@@ -654,19 +987,17 @@ function attachWorkspaceListeners() {
     document.getElementById('reset-history-modal').classList.add('hidden');
     try {
       await clearAllHistoricalAndMonthlyResults(resetCurrent);
-      showToast('Historical results cleared.', 'success');
+      showToast('DailyResults tab cleared.', 'success');
       await refreshWorkspaceData();
     } catch (err) {
-      showToast(err.message || 'Reset failed', 'error');
+      if (!handlePotentialSessionExpiry(err)) {
+        showToast(err.message || 'Reset failed', 'error');
+      }
     }
   });
 
   // Change password modal
-  const changePwdBtn = document.getElementById('open-change-pwd-btn');
-  if (isEnvManaged && changePwdBtn) {
-    changePwdBtn.classList.add('hidden');
-  }
-  changePwdBtn?.addEventListener('click', () => {
+  document.getElementById('open-change-pwd-btn')?.addEventListener('click', () => {
     document.getElementById('change-pwd-error').classList.add('hidden');
     document.getElementById('change-pwd-form').reset();
     document.getElementById('change-pwd-modal').classList.remove('hidden');
@@ -682,18 +1013,11 @@ function attachWorkspaceListeners() {
     try {
       await changeAdminPassword(currentPwd, newPwd);
       document.getElementById('change-pwd-modal').classList.add('hidden');
-      showToast('Owner password updated!', 'success');
+      showToast('Admin password updated!', 'success');
     } catch (err) {
       errBox.textContent = err.message || 'Failed to update password.';
       errBox.classList.remove('hidden');
     }
-  });
-
-  // Logout
-  document.getElementById('admin-logout-btn')?.addEventListener('click', async () => {
-    await logoutAdmin();
-    showScreen('owner-google-signin-screen');
-    showToast('Signed out.', 'info');
   });
 
   // Live SSE updates
@@ -704,7 +1028,7 @@ function attachWorkspaceListeners() {
     }
   });
 
-  // Sync workspace when returning to tab if unlocked
+  // Sync workspace when returning to tab
   let lastAdminFocusSyncAt = 0;
   document.addEventListener('visibilitychange', () => {
     const ws = document.getElementById('admin-workspace');
@@ -716,158 +1040,7 @@ function attachWorkspaceListeners() {
   });
 }
 
-async function enterAuthenticatedWorkspace(email) {
-  const badge = document.getElementById('admin-owner-email-badge');
-  if (badge) badge.textContent = email || '';
-  showScreen('admin-workspace');
-  startIstClock();
-  try {
-    await seedDefaultMarketsIfEmpty();
-    await executeAutoShiftIST();
-  } catch (err) {
-    console.warn('Initial Firestore market bootstrap notice:', err);
-  }
-  await refreshWorkspaceData();
-}
-
-async function evaluateAndShowGate() {
-  try {
-    const status = await getAdminAuthStatus();
-    isEnvManaged = Boolean(status.envManaged);
-    if (!status.googleSignedIn) {
-      showScreen('owner-google-signin-screen');
-    } else if (!status.authorizedAdmin) {
-      const deniedEl = document.getElementById('denied-email-display');
-      if (deniedEl) deniedEl.textContent = status.email || 'Unknown';
-      showScreen('owner-denied-screen');
-    } else if (status.authenticated) {
-      await enterAuthenticatedWorkspace(status.email);
-    } else if (status.setupRequired) {
-      showScreen('owner-setup-screen');
-    } else {
-      showScreen('owner-login-screen');
-    }
-  } catch (err) {
-    showScreen('owner-google-signin-screen');
-    const errBox = document.getElementById('google-signin-error-box');
-    if (errBox) {
-      errBox.textContent = err?.message || 'Unable to verify Firebase connection.';
-      errBox.classList.remove('hidden');
-    }
-    showToast('Unable to verify Firebase access.', 'error');
-  }
-}
-
-function attachAuthListeners() {
-  document.querySelectorAll('.toggle-pwd-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const targetId = btn.getAttribute('data-toggle-pwd');
-      const input = targetId ? document.getElementById(targetId) : null;
-      if (!input) return;
-      const isHidden = input.type === 'password';
-      input.type = isHidden ? 'text' : 'password';
-      btn.textContent = isHidden ? 'Hide' : 'Show';
-    });
-  });
-
-  document.getElementById('google-signin-btn')?.addEventListener('click', async () => {
-    const btn = document.getElementById('google-signin-btn');
-    const errBox = document.getElementById('google-signin-error-box');
-    if (errBox) errBox.classList.add('hidden');
-    if (btn) btn.disabled = true;
-    try {
-      await signInWithAdminGoogle();
-      await evaluateAndShowGate();
-    } catch (err) {
-      if (errBox) {
-        errBox.textContent = err.message || 'Google Sign-In failed.';
-        errBox.classList.remove('hidden');
-      }
-      showToast(err.message || 'Google Sign-In failed.', 'error');
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  });
-
-  document.getElementById('denied-signout-btn')?.addEventListener('click', async () => {
-    await logoutAdmin();
-    showScreen('owner-google-signin-screen');
-  });
-
-  document.querySelectorAll('.switch-google-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await logoutAdmin();
-      showScreen('owner-google-signin-screen');
-    });
-  });
-
-  document.getElementById('owner-setup-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const errBox = document.getElementById('setup-error-box');
-    const btn = document.getElementById('setup-submit-btn');
-    errBox.classList.add('hidden');
-
-    const pwdInput = document.getElementById('setup-password-input');
-    const pwd = pwdInput.value.trim();
-
-    if (pwd.length < 6) {
-      errBox.textContent = 'Password must be at least 6 characters.';
-      errBox.classList.remove('hidden');
-      return;
-    }
-
-    btn.disabled = true;
-    try {
-      const res = await setupOwnerAccount(pwd);
-      pwdInput.value = '';
-      showToast('Admin password saved in Firebase and panel unlocked!', 'success');
-      await enterAuthenticatedWorkspace(res.email);
-    } catch (err) {
-      errBox.textContent = err.message || 'Activation failed.';
-      errBox.classList.remove('hidden');
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  document.getElementById('owner-login-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const errBox = document.getElementById('login-error-box');
-    const btn = document.getElementById('login-submit-btn');
-    errBox.classList.add('hidden');
-
-    const pwdInput = document.getElementById('login-password-input');
-    const pwd = pwdInput.value.trim();
-
-    btn.disabled = true;
-    try {
-      const res = await loginAdmin(pwd);
-      pwdInput.value = '';
-      showToast('Unlocked!', 'success');
-      await enterAuthenticatedWorkspace(res.email);
-    } catch (err) {
-      errBox.textContent = err.message || 'Incorrect password.';
-      errBox.classList.remove('hidden');
-    } finally {
-      btn.disabled = false;
-    }
-  });
-}
-
-async function initUpdateresultPage() {
-  attachAuthListeners();
-  attachWorkspaceListeners();
-
-  let initialHandled = false;
-  observeAdminAuthState(async () => {
-    if (!initialHandled) {
-      initialHandled = true;
-    }
-    await evaluateAndShowGate();
-  });
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  initUpdateresultPage();
+document.addEventListener('DOMContentLoaded', async () => {
+  attachListeners();
+  await evaluateGate();
 });
-
