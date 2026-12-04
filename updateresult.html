@@ -319,6 +319,23 @@
           </div>
         </section>
 
+        <!-- Sync Error / Server Mismatch Banner -->
+        <div id="admin-sync-error-banner" class="hidden bg-rose-950/80 border border-rose-600 rounded-2xl p-4 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs font-black uppercase tracking-wider text-rose-200">
+              Google Sheet Sync Issue
+            </div>
+            <button
+              id="admin-resync-banner-btn"
+              type="button"
+              class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black uppercase cursor-pointer"
+            >
+              Retry Sync
+            </button>
+          </div>
+          <p id="admin-sync-error-message" class="text-xs text-rose-100/90 leading-relaxed"></p>
+        </div>
+
         <!-- Overdue Alert Banner -->
         <div id="admin-overdue-alert-banner" class="hidden bg-rose-950/70 border border-rose-700 rounded-2xl p-4 space-y-2">
           <div class="text-xs font-black uppercase tracking-wider text-rose-300">Overdue Market Draws (1+ hr past draw time)</div>

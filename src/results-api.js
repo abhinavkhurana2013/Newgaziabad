@@ -383,17 +383,6 @@ function normalizeAndApplyDisplayShift(record) {
   return base;
 }
 
-const DEFAULT_FALLBACK_MARKETS = [
-  { id: 'm-1', market_name: 'Disawer', today_number: 'XX', yesterday_number: '--', draw_time: '05:15 AM', status: 'Active', highlighted_yellow: true },
-  { id: 'm-2', market_name: 'Dehli Noon', today_number: 'XX', yesterday_number: '--', draw_time: '03:15 PM', status: 'Active', highlighted_yellow: false },
-  { id: 'm-3', market_name: 'Punjab Day', today_number: 'XX', yesterday_number: '--', draw_time: '05:15 PM', status: 'Active', highlighted_yellow: false },
-  { id: 'm-4', market_name: 'Faridabad', today_number: 'XX', yesterday_number: '--', draw_time: '06:15 PM', status: 'Active', highlighted_yellow: true },
-  { id: 'm-5', market_name: 'New faridabad', today_number: 'XX', yesterday_number: '--', draw_time: '07:15 PM', status: 'Active', highlighted_yellow: false },
-  { id: 'm-6', market_name: 'Gaziabad', today_number: 'XX', yesterday_number: '--', draw_time: '09:30 PM', status: 'Active', highlighted_yellow: true },
-  { id: 'm-7', market_name: 'New gaziabad', today_number: 'XX', yesterday_number: '--', draw_time: '09:45 PM', status: 'Active', highlighted_yellow: false },
-  { id: 'm-8', market_name: 'Gali', today_number: 'XX', yesterday_number: '--', draw_time: '11:30 PM', status: 'Active', highlighted_yellow: true }
-];
-
 function readLocalCache(key) {
   try {
     if (typeof localStorage === 'undefined') return null;
@@ -496,7 +485,8 @@ export async function fetchLiveSnapshot({ fresh = false } = {}) {
         markets,
         results,
         sheetConfigured,
-        fromCache: false
+        fromCache: false,
+        error: null
       };
       lastSnapshotState = snapshot;
       setServerStatus('online');
@@ -505,20 +495,19 @@ export async function fetchLiveSnapshot({ fresh = false } = {}) {
       console.warn('[Snapshot Fetch Notice]:', err?.message || err);
       const cachedMarkets = readLocalCache(CACHE_MARKETS_KEY);
       const cachedResults = readLocalCache(CACHE_RESULTS_KEY);
+      const hasCached = Array.isArray(cachedMarkets) && cachedMarkets.length > 0;
       setServerStatus(navigator.onLine ? 'reconnecting' : 'offline');
       return {
         fetchedAt: Date.now(),
-        markets:
-          Array.isArray(cachedMarkets) && cachedMarkets.length > 0
-            ? cachedMarkets.map(normalizeAndApplyDisplayShift)
-            : DEFAULT_FALLBACK_MARKETS.map(normalizeAndApplyDisplayShift),
+        markets: hasCached ? cachedMarkets.map(normalizeAndApplyDisplayShift) : [],
         results: Array.isArray(cachedResults)
           ? cachedResults
               .filter((x) => x && x.result_date)
               .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')))
           : [],
-        sheetConfigured: Array.isArray(cachedMarkets) && cachedMarkets.length > 0,
-        fromCache: true
+        sheetConfigured: hasCached,
+        fromCache: true,
+        error: err?.message || 'Unable to load markets from Google Sheet.'
       };
     }
   })();

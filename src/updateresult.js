@@ -246,7 +246,29 @@ function updateConnectedBannerUI() {
 }
 
 async function refreshWorkspaceData() {
+  const syncErrBanner = document.getElementById('admin-sync-error-banner');
+  const syncErrMsg = document.getElementById('admin-sync-error-message');
   const snap = await fetchLiveSnapshot({ fresh: true });
+
+  if (!snap.sheetConfigured || snap.error) {
+    if (syncErrBanner && syncErrMsg) {
+      syncErrMsg.textContent = snap.error
+        ? `Could not load live rows from your Google Sheet (${snap.error}).`
+        : 'This server instance does not have APPS_SCRIPT_URL configured in Environment Variables. On Vercel or multi-server hosts, add APPS_SCRIPT_URL and ADMIN_PASSWORD in Vercel → Settings → Environment Variables and redeploy so all requests read your Google Sheet.';
+      syncErrBanner.classList.remove('hidden');
+    }
+    if (!snap.sheetConfigured) {
+      allMarkets = [];
+      selectedDateMap = new Map();
+      renderOverdueBanner();
+      renderQuickUpdaterTable();
+      renderManageMarketsList();
+      return;
+    }
+  } else if (syncErrBanner) {
+    syncErrBanner.classList.add('hidden');
+  }
+
   allMarkets = sortMarkets(snap.markets || []);
 
   const dateMap = new Map();
@@ -847,6 +869,10 @@ function attachListeners() {
   });
 
   // Test Connection
+  document.getElementById('admin-resync-banner-btn')?.addEventListener('click', async () => {
+    await enterWorkspaceOrScriptSetup();
+  });
+
   document.getElementById('test-script-btn')?.addEventListener('click', async () => {
     const btn = document.getElementById('test-script-btn');
     btn.disabled = true;
