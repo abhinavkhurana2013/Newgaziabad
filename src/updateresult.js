@@ -11,8 +11,7 @@ import {
   disconnectAppsScript,
   testAppsScriptConnection,
   executeAutoShiftIST,
-  fetchMarkets,
-  fetchDailyResultsForDate,
+  fetchLiveSnapshot,
   addMarket,
   updateMarket,
   deleteMarket,
@@ -20,6 +19,8 @@ import {
   seedDefaultMarkets,
   clearAllHistoricalAndMonthlyResults,
   onRealtimeChange,
+  extractIsoDate,
+  extractResultString,
   getTodayIsoDateStr,
   getYesterdayIsoDateStr,
   getISTDateTime,
@@ -213,6 +214,8 @@ function updateConnectedBannerUI() {
   const urlEl = document.getElementById('connected-script-url-text');
   const openLinkEl = document.getElementById('open-google-sheet-link');
   const badgeEl = document.getElementById('script-status-badge');
+  const warningBox = document.getElementById('vercel-env-warning-box');
+  const envNote = document.getElementById('env-managed-note');
 
   if (titleEl) {
     titleEl.textContent = activeScriptMeta.spreadsheetName || 'Google Sheet Database';
@@ -231,15 +234,32 @@ function updateConnectedBannerUI() {
   if (badgeEl) {
     badgeEl.textContent = activeScriptMeta.appsScriptUrl ? 'Connected' : 'Not Connected';
   }
+  if (warningBox && envNote) {
+    if (activeScriptMeta.envManaged) {
+      warningBox.classList.add('hidden');
+      envNote.classList.remove('hidden');
+    } else {
+      warningBox.classList.remove('hidden');
+      envNote.classList.add('hidden');
+    }
+  }
 }
 
 async function refreshWorkspaceData() {
-  const [markets, dateMap] = await Promise.all([
-    fetchMarkets(),
-    fetchDailyResultsForDate(selectedQuickDate)
-  ]);
-  allMarkets = sortMarkets(markets || []);
-  selectedDateMap = dateMap || new Map();
+  const snap = await fetchLiveSnapshot({ fresh: true });
+  allMarkets = sortMarkets(snap.markets || []);
+
+  const dateMap = new Map();
+  const normDate = extractIsoDate(selectedQuickDate) || selectedQuickDate;
+  for (const item of snap.results || []) {
+    if (extractIsoDate(item.result_date) === normDate && item.market_name) {
+      const resStr = extractResultString(item.result ?? item.result_number);
+      if (resStr) {
+        dateMap.set(item.market_name.trim(), resStr);
+      }
+    }
+  }
+  selectedDateMap = dateMap;
 
   renderOverdueBanner();
   renderQuickUpdaterTable();
@@ -761,7 +781,17 @@ function attachListeners() {
     });
   });
 
-  // Copy & toggle Apps Script Code
+  // Copy & toggle Apps Script Code / URL
+  document.getElementById('copy-script-url-btn')?.addEventListener('click', async () => {
+    if (!activeScriptMeta.appsScriptUrl) return;
+    try {
+      await navigator.clipboard.writeText(activeScriptMeta.appsScriptUrl);
+      showToast('Copied APPS_SCRIPT_URL! Add it in Vercel Environment Variables.', 'success');
+    } catch {
+      showToast('Copy failed. Please select and copy the URL text manually.', 'info');
+    }
+  });
+
   document.getElementById('copy-apps-script-btn')?.addEventListener('click', copyAppsScriptToClipboard);
   document.getElementById('modal-copy-script-btn')?.addEventListener('click', copyAppsScriptToClipboard);
 

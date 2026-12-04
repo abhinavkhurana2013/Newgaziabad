@@ -1,4 +1,5 @@
 import {
+  fetchLiveSnapshot,
   fetchMarkets,
   fetchAllResults,
   onRealtimeChange,
@@ -41,6 +42,8 @@ let isLoading = true;
 let selectedUserDateIso = getTodayIsoDateStr();
 let cachedDateResults = new Map(); // dateIso -> Map(market_name -> result_number)
 let knownTodayResultsMap = new Map(); // market_name -> declared_number
+let snapshotLoadedOnce = false;
+let lastSnapshotSheetConfigured = true;
 
 function lookupDateMapValue(map, marketName) {
   if (!map || !marketName) return undefined;
@@ -153,10 +156,14 @@ async function getDateResults(dateIso) {
     return resultMap;
   }
 
-  const dbMap = await fetchDailyResultsForDate(normDate);
-  dbMap.forEach((val, name) => {
-    if (lookupDateMapValue(resultMap, name) === undefined) resultMap.set(name, val);
-  });
+  // Only perform extra fetch if the full snapshot hasn't loaded yet
+  if (!snapshotLoadedOnce) {
+    const dbMap = await fetchDailyResultsForDate(normDate);
+    dbMap.forEach((val, name) => {
+      if (lookupDateMapValue(resultMap, name) === undefined) resultMap.set(name, val);
+    });
+  }
+
   cachedDateResults.set(normDate, resultMap);
   return resultMap;
 }
@@ -347,17 +354,12 @@ export async function initApp() {
     const now = Date.now();
     if (document.hidden || isLoading || now - lastFocusSyncAt < 2000) return;
     lastFocusSyncAt = now;
-    loadMarketsData(false);
+    loadMarketsData(false, false);
   };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') triggerFocusSync();
   });
   window.addEventListener('focus', triggerFocusSync);
-  setInterval(() => {
-    if (!document.hidden && navigator.onLine && !isLoading) {
-      loadMarketsData(false);
-    }
-  }, 15000);
 
   // Initial data load
   await loadMarketsData(true);
@@ -366,7 +368,7 @@ export async function initApp() {
 let latestLoadSeq = 0;
 
 // Fetch and render markets
-async function loadMarketsData(showLoader = true) {
+async function loadMarketsData(showLoader = true, shouldAnimate = true) {
   const loadSeq = ++latestLoadSeq;
 
   if (!navigator.onLine) {
@@ -391,29 +393,28 @@ async function loadMarketsData(showLoader = true) {
   try {
     // Clear caches on explicit reload to guarantee fresh data
     cachedDateResults.clear();
-    lastRenderedSnapshot = '';
+    if (shouldAnimate) {
+      lastRenderedSnapshot = '';
+    }
 
-    const [markets, historicalResults] = await Promise.all([
-      fetchMarkets(),
-      fetchAllResults()
-    ]);
+    const snap = await fetchLiveSnapshot({ fresh: true });
 
     if (loadSeq !== latestLoadSeq) return;
 
-    allMarkets = markets || [];
-    allResults = historicalResults || [];
+    allMarkets = snap.markets || [];
+    allResults = snap.results || [];
+    snapshotLoadedOnce = true;
+    lastSnapshotSheetConfigured = snap.sheetConfigured !== false;
 
     // Evaluate IST daily auto-shifts (Gali at 1:00 AM IST, Disawer at 12:21 AM IST, Others at 12:00 AM IST)
     try {
       const shifted = await executeAutoShiftIST(allMarkets);
       if (shifted) {
-        const [freshMarkets, freshResults] = await Promise.all([
-          fetchMarkets(),
-          fetchAllResults()
-        ]);
+        const freshSnap = await fetchLiveSnapshot({ fresh: true });
         if (loadSeq !== latestLoadSeq) return;
-        allMarkets = freshMarkets || [];
-        allResults = freshResults || [];
+        allMarkets = freshSnap.markets || [];
+        allResults = freshSnap.results || [];
+        lastSnapshotSheetConfigured = freshSnap.sheetConfigured !== false;
       }
     } catch (shiftErr) {
       console.warn('Auto-shift check notice:', shiftErr);
@@ -426,8 +427,8 @@ async function loadMarketsData(showLoader = true) {
     updateKnownMarkets(allMarkets);
     updateAlertsBadge();
 
-    // Apply search filter and force re-render with live drawing animation
-    await applyFilterAndRender(true, true);
+    // Apply search filter and re-render (animate only when requested)
+    await applyFilterAndRender(shouldAnimate, shouldAnimate);
     updateConnectionBanner();
     updateActiveMarketsCount();
     startFooterClock();
@@ -1409,7 +1410,11 @@ function updateServerStatusBanner(status) {
 function updateConnectionBanner() {
   const dbStatusEl = document.getElementById('db-connection-status');
   if (dbStatusEl) {
-    dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>Live Result Server</span>`;
+    if (!lastSnapshotSheetConfigured) {
+      dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-amber-700 font-bold bg-amber-50 px-2.5 py-1 rounded-full border border-amber-300"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Sheet Not Connected</span>`;
+    } else {
+      dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>Live Result Server</span>`;
+    }
   }
 }
 
@@ -1454,14 +1459,14 @@ function startAutoShiftTicker() {
   async function checkAndRender() {
     if (!isLoading && !document.hidden && navigator.onLine) {
       try {
-        const [freshMarkets, freshResults] = await Promise.all([
-          fetchMarkets(),
-          fetchAllResults()
-        ]);
-        allMarkets = freshMarkets || [];
-        allResults = freshResults || [];
+        const snap = await fetchLiveSnapshot({ fresh: true });
+        allMarkets = snap.markets || [];
+        allResults = snap.results || [];
+        snapshotLoadedOnce = true;
+        lastSnapshotSheetConfigured = snap.sheetConfigured !== false;
         cachedDateResults.clear();
         updateKnownMarkets(allMarkets);
+        updateConnectionBanner();
         updateActiveMarketsCount();
         await applyFilterAndRender(false, false);
       } catch {

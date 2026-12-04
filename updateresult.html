@@ -259,8 +259,15 @@
                 <span id="connected-sheet-title" class="text-xs font-bold text-white truncate">Google Sheet Database</span>
                 <span id="script-status-badge" class="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-700 text-emerald-300">Connected</span>
               </div>
-              <div class="text-[11px] font-mono text-slate-400 break-all">
-                Web App URL: <span id="connected-script-url-text" class="text-amber-300"></span>
+              <div class="text-[11px] font-mono text-slate-400 break-all flex flex-wrap items-center gap-2">
+                <span>Web App URL: <span id="connected-script-url-text" class="text-amber-300"></span></span>
+                <button
+                  id="copy-script-url-btn"
+                  type="button"
+                  class="px-2 py-0.5 rounded-md bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-500/40 text-[10px] font-sans font-bold uppercase cursor-pointer transition-colors"
+                >
+                  Copy APPS_SCRIPT_URL
+                </button>
               </div>
             </div>
 
@@ -298,8 +305,17 @@
             </div>
           </div>
 
-          <div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-            Deploying to Vercel (<strong class="text-slate-200">Newgaziabadresult.vercel.app</strong>)? Add <code class="px-1 py-0.5 rounded bg-slate-900 text-amber-300">APPS_SCRIPT_URL</code> and <code class="px-1 py-0.5 rounded bg-slate-900 text-amber-300">ADMIN_PASSWORD</code> in Vercel Environment Variables so your new Sheet stays connected across all deployments.
+          <div id="vercel-env-warning-box" class="p-3 rounded-xl bg-amber-950/50 border border-amber-600/60 text-xs text-amber-100 leading-relaxed space-y-1">
+            <div class="font-black uppercase tracking-wider text-[11px] text-amber-300">
+              Important for Vercel / Live Multi-Server Sync
+            </div>
+            <p class="text-[11px] text-amber-100/90">
+              Right now this Web App URL is only stored on this temporary server instance. To keep <strong class="text-white">Newgaziabadresult.vercel.app</strong> and every visitor in sync with your Google Sheet, copy the URL above and add <code class="px-1 py-0.5 rounded bg-slate-950 text-amber-300">APPS_SCRIPT_URL</code> and <code class="px-1 py-0.5 rounded bg-slate-950 text-amber-300">ADMIN_PASSWORD</code> in <strong>Vercel → Settings → Environment Variables</strong>, then redeploy.
+            </p>
+          </div>
+
+          <div id="env-managed-note" class="hidden p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-700/60 text-[11px] text-emerald-200 leading-relaxed">
+            <strong>Server Environment Synced:</strong> <code class="px-1 py-0.5 rounded bg-slate-950 text-emerald-300">APPS_SCRIPT_URL</code> is locked via environment variables so every server instance and visitor reads the exact same Google Sheet.
           </div>
         </section>
 

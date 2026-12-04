@@ -185,10 +185,9 @@ function ensureSchema_(ss) {
   if (!marketsSheet) {
     marketsSheet = ss.insertSheet(MARKETS_TAB);
   }
+  marketsSheet.getRange('A:I').setNumberFormat('@');
   if (marketsSheet.getLastRow() === 0) {
     marketsSheet.getRange(1, 1, 1, MARKETS_HEADERS.length).setValues([MARKETS_HEADERS]);
-    marketsSheet.getRange('C:D').setNumberFormat('@');
-    marketsSheet.getRange('H:H').setNumberFormat('@');
     var ist = getISTInfo_();
     var seedRows = DEFAULT_MARKETS.map(function (m) {
       return [
@@ -210,9 +209,9 @@ function ensureSchema_(ss) {
   if (!dailySheet) {
     dailySheet = ss.insertSheet(DAILY_TAB);
   }
+  dailySheet.getRange('A:G').setNumberFormat('@');
   if (dailySheet.getLastRow() === 0) {
     dailySheet.getRange(1, 1, 1, DAILY_HEADERS.length).setValues([DAILY_HEADERS]);
-    dailySheet.getRange('D:E').setNumberFormat('@');
   }
 
   return { marketsSheet: marketsSheet, dailySheet: dailySheet };
@@ -285,8 +284,7 @@ function writeMarkets_(sheet, markets) {
     sheet.getRange(2, 1, lastRow - 1, MARKETS_HEADERS.length).clearContent();
   }
   if (!markets.length) return;
-  sheet.getRange('C:D').setNumberFormat('@');
-  sheet.getRange('H:H').setNumberFormat('@');
+  sheet.getRange('A:I').setNumberFormat('@');
   var rows = markets.map(function (m) {
     return [
       String(m.id || ''),
@@ -309,7 +307,7 @@ function writeDailyResults_(sheet, list) {
     sheet.getRange(2, 1, lastRow - 1, DAILY_HEADERS.length).clearContent();
   }
   if (!list.length) return;
-  sheet.getRange('D:E').setNumberFormat('@');
+  sheet.getRange('A:G').setNumberFormat('@');
   var rows = list.map(function (d) {
     return [
       String(d.id || ''),

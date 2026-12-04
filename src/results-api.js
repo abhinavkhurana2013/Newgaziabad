@@ -51,6 +51,7 @@ try {
     broadcastChannel = new BroadcastChannel('ng_results_realtime');
     broadcastChannel.onmessage = (event) => {
       if (event.data && event.data.type === 'DATA_CHANGED') {
+        invalidateClientSnapshotCache();
         notifyRealtimeListeners(event.data.payload);
       }
     };
@@ -78,12 +79,14 @@ function connectEventSource() {
     eventSource.addEventListener('connected', () => {
       setServerStatus('online');
       if (hasConnectedOnce) {
+        invalidateClientSnapshotCache();
         notifyRealtimeListeners({ eventType: 'SYNC', table: 'all', record: null });
       }
       hasConnectedOnce = true;
     });
     eventSource.addEventListener('change', (ev) => {
       try {
+        invalidateClientSnapshotCache();
         const parsed = JSON.parse(ev.data);
         notifyRealtimeListeners(parsed);
       } catch {
@@ -299,6 +302,24 @@ function getTargetShiftMinutesForMarket(marketName) {
   return 0;
 }
 
+function formatDrawTime12h(timeStr) {
+  if (!timeStr) return '12:00 PM';
+  const str = String(timeStr).trim();
+  const match = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+  if (!match) return str;
+
+  const hours = parseInt(match[1], 10);
+  const minutes = match[2];
+  const ampm = match[3] ? match[3].toUpperCase() : null;
+  if (ampm) {
+    const hDisplay = hours === 0 ? 12 : hours > 12 ? hours - 12 : hours;
+    return `${String(hDisplay).padStart(2, '0')}:${minutes} ${ampm}`;
+  }
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  const h12 = hours % 12 === 0 ? 12 : hours % 12;
+  return `${String(h12).padStart(2, '0')}:${minutes} ${suffix}`;
+}
+
 function parseBooleanCell(val) {
   if (typeof val === 'boolean') return val;
   const s = String(val ?? '').trim().toLowerCase();
@@ -325,6 +346,7 @@ function normalizeMarketRecord(record) {
 
   return {
     ...record,
+    draw_time: record.draw_time ? formatDrawTime12h(record.draw_time) : record.draw_time,
     today_number: todayVal,
     yesterday_number: yesterdayVal,
     first_number: todayVal,
@@ -391,9 +413,27 @@ function writeLocalCache(key, value) {
   }
 }
 
+function removeLocalCache(key) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
 // ======================================================
 // PUBLIC READ CALLS (/api/* -> APPS SCRIPT)
 // ======================================================
+
+const CLIENT_SNAPSHOT_TTL_MS = 1200;
+let lastSnapshotState = null;
+let inflightSnapshotPromise = null;
+
+export function invalidateClientSnapshotCache() {
+  lastSnapshotState = null;
+  inflightSnapshotPromise = null;
+}
 
 async function fetchJsonWithRetry(url, retries = 3) {
   let lastErr = null;
@@ -423,60 +463,100 @@ async function fetchJsonWithRetry(url, retries = 3) {
   throw lastErr || new Error('Request failed');
 }
 
-export async function fetchMarkets() {
-  try {
-    const data = await fetchJsonWithRetry('/api/markets', 3);
-    const list = (Array.isArray(data.markets) ? data.markets : []).map(normalizeAndApplyDisplayShift);
-    writeLocalCache(CACHE_MARKETS_KEY, list);
-    setServerStatus('online');
-    return list;
-  } catch (err) {
-    console.warn('[Markets Fetch Notice]:', err?.message || err);
-    const cached = readLocalCache(CACHE_MARKETS_KEY);
-    if (Array.isArray(cached) && cached.length > 0) {
-      setServerStatus(navigator.onLine ? 'reconnecting' : 'offline');
-      return cached.map(normalizeAndApplyDisplayShift);
-    }
-    setServerStatus(navigator.onLine ? 'reconnecting' : 'offline');
-    return DEFAULT_FALLBACK_MARKETS.map(normalizeAndApplyDisplayShift);
+export async function fetchLiveSnapshot({ fresh = false } = {}) {
+  const now = Date.now();
+  if (!fresh && lastSnapshotState && now - lastSnapshotState.fetchedAt < CLIENT_SNAPSHOT_TTL_MS) {
+    return lastSnapshotState;
   }
-}
 
-export async function fetchAllResults() {
-  try {
-    const data = await fetchJsonWithRetry('/api/results', 3);
-    const list = (Array.isArray(data.results) ? data.results : [])
-      .filter((x) => x && x.result_date)
-      .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')));
-    writeLocalCache(CACHE_RESULTS_KEY, list);
-    setServerStatus('online');
-    return list;
-  } catch (err) {
-    console.warn('[Results Fetch Notice]:', err?.message || err);
-    const cached = readLocalCache(CACHE_RESULTS_KEY);
-    if (Array.isArray(cached)) {
-      return cached
+  if (!fresh && inflightSnapshotPromise) {
+    return await inflightSnapshotPromise;
+  }
+
+  const reqPromise = (async () => {
+    try {
+      const endpoint = fresh ? '/api/snapshot?fresh=1' : '/api/snapshot';
+      const data = await fetchJsonWithRetry(endpoint, 3);
+      const sheetConfigured = data.sheetConfigured !== false;
+      const markets = (Array.isArray(data.markets) ? data.markets : []).map(normalizeAndApplyDisplayShift);
+      const results = (Array.isArray(data.results) ? data.results : [])
         .filter((x) => x && x.result_date)
         .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')));
+
+      if (sheetConfigured) {
+        writeLocalCache(CACHE_MARKETS_KEY, markets);
+        writeLocalCache(CACHE_RESULTS_KEY, results);
+      } else {
+        removeLocalCache(CACHE_MARKETS_KEY);
+        removeLocalCache(CACHE_RESULTS_KEY);
+      }
+
+      const snapshot = {
+        fetchedAt: Date.now(),
+        markets,
+        results,
+        sheetConfigured,
+        fromCache: false
+      };
+      lastSnapshotState = snapshot;
+      setServerStatus('online');
+      return snapshot;
+    } catch (err) {
+      console.warn('[Snapshot Fetch Notice]:', err?.message || err);
+      const cachedMarkets = readLocalCache(CACHE_MARKETS_KEY);
+      const cachedResults = readLocalCache(CACHE_RESULTS_KEY);
+      setServerStatus(navigator.onLine ? 'reconnecting' : 'offline');
+      return {
+        fetchedAt: Date.now(),
+        markets:
+          Array.isArray(cachedMarkets) && cachedMarkets.length > 0
+            ? cachedMarkets.map(normalizeAndApplyDisplayShift)
+            : DEFAULT_FALLBACK_MARKETS.map(normalizeAndApplyDisplayShift),
+        results: Array.isArray(cachedResults)
+          ? cachedResults
+              .filter((x) => x && x.result_date)
+              .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')))
+          : [],
+        sheetConfigured: Array.isArray(cachedMarkets) && cachedMarkets.length > 0,
+        fromCache: true
+      };
     }
-    return [];
+  })();
+
+  inflightSnapshotPromise = reqPromise;
+  try {
+    return await reqPromise;
+  } finally {
+    if (inflightSnapshotPromise === reqPromise) {
+      inflightSnapshotPromise = null;
+    }
   }
 }
 
-export async function fetchDailyResultsForDate(dateIso) {
+export async function fetchMarkets(options = {}) {
+  const snap = await fetchLiveSnapshot(options);
+  return snap.markets;
+}
+
+export async function fetchAllResults(options = {}) {
+  const snap = await fetchLiveSnapshot(options);
+  return snap.results;
+}
+
+export async function fetchDailyResultsForDate(dateIso, options = {}) {
   const normDate = extractIsoDate(dateIso) || formatShiftedDate(dateIso) || dateIso;
   const resultMap = new Map();
   if (!normDate || normDate < DB_START_DATE) return resultMap;
 
   try {
-    const data = await fetchJsonWithRetry(`/api/daily-results?date=${encodeURIComponent(normDate)}`, 2);
-    if (data && data.results && typeof data.results === 'object') {
-      Object.entries(data.results).forEach(([marketName, val]) => {
-        const resStr = extractResultString(val);
-        if (marketName && resStr) {
-          resultMap.set(marketName, resStr);
+    const snap = await fetchLiveSnapshot(options);
+    for (const item of snap.results) {
+      if (extractIsoDate(item.result_date) === normDate && item.market_name) {
+        const resStr = extractResultString(item.result ?? item.result_number);
+        if (resStr) {
+          resultMap.set(item.market_name.trim(), resStr);
         }
-      });
+      }
     }
   } catch (err) {
     console.warn(`[Daily Results Notice for ${normDate}]:`, err?.message || err);
@@ -586,6 +666,7 @@ export async function connectAppsScriptUrl(appsScriptUrl, secret = '') {
     method: 'POST',
     body: JSON.stringify({ appsScriptUrl, secret })
   });
+  invalidateClientSnapshotCache();
   broadcastLocalChange({ eventType: 'SYNC', table: 'all', record: null });
   return res;
 }
@@ -594,6 +675,9 @@ export async function disconnectAppsScript() {
   const res = await adminApiFetch('/api/admin/script-disconnect', {
     method: 'POST'
   });
+  invalidateClientSnapshotCache();
+  removeLocalCache(CACHE_MARKETS_KEY);
+  removeLocalCache(CACHE_RESULTS_KEY);
   broadcastLocalChange({ eventType: 'SYNC', table: 'all', record: null });
   return res;
 }
@@ -609,6 +693,7 @@ export async function executeAutoShiftIST() {
   try {
     const res = await adminApiFetch('/api/admin/auto-shift', { method: 'POST' });
     if (res.shifted) {
+      invalidateClientSnapshotCache();
       broadcastLocalChange({ eventType: 'SYNC', table: 'all', record: null });
     }
     return Boolean(res.shifted);
@@ -623,6 +708,7 @@ export async function saveDailyResultRecord(marketName, resultDate, resultNumber
     method: 'POST',
     body: JSON.stringify({ marketName, resultDate, resultNumber, marketId })
   });
+  invalidateClientSnapshotCache();
   broadcastLocalChange({ eventType: 'SYNC', table: 'all', record: null });
   return res;
 }
@@ -632,6 +718,7 @@ export async function addMarket(market) {
     method: 'POST',
     body: JSON.stringify(market)
   });
+  invalidateClientSnapshotCache();
   broadcastLocalChange({ eventType: 'INSERT', table: 'results', record: res.market || null });
   return res.market;
 }
@@ -641,6 +728,7 @@ export async function updateMarket(id, market) {
     method: 'PUT',
     body: JSON.stringify(market)
   });
+  invalidateClientSnapshotCache();
   broadcastLocalChange({ eventType: 'UPDATE', table: 'results', record: res.market || null });
   return res.market;
 }
@@ -649,6 +737,7 @@ export async function deleteMarket(id) {
   await adminApiFetch(`/api/admin/markets/${encodeURIComponent(id)}`, {
     method: 'DELETE'
   });
+  invalidateClientSnapshotCache();
   broadcastLocalChange({ eventType: 'DELETE', table: 'results', record: { id } });
   return true;
 }
@@ -657,6 +746,7 @@ export async function seedDefaultMarkets() {
   const res = await adminApiFetch('/api/admin/seed-defaults', {
     method: 'POST'
   });
+  invalidateClientSnapshotCache();
   broadcastLocalChange({ eventType: 'SYNC', table: 'results', record: null });
   return res;
 }
@@ -666,6 +756,7 @@ export async function clearAllHistoricalAndMonthlyResults(resetCurrentNumbers = 
     method: 'POST',
     body: JSON.stringify({ resetCurrentNumbers: Boolean(resetCurrentNumbers) })
   });
+  invalidateClientSnapshotCache();
   broadcastLocalChange({ eventType: 'SYNC', table: 'all', record: null });
   return res;
 }
