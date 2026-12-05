@@ -58,7 +58,16 @@ function doGet(e) {
     }
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var schema = ensureSchema_(ss);
+    var schema = getSchemaReadOnly_(ss);
+    if (!schema) {
+      var lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      try {
+        schema = ensureSchema_(ss);
+      } finally {
+        lock.releaseLock();
+      }
+    }
 
     if (e && e.parameter && e.parameter.action === 'ping') {
       var mCount = Math.max(0, schema.marketsSheet.getLastRow() - 1);
@@ -180,13 +189,22 @@ function parseBool_(val) {
   return s === 'true' || s === '1' || s === 'yes' || s === 'y';
 }
 
+function getSchemaReadOnly_(ss) {
+  var marketsSheet = ss.getSheetByName(MARKETS_TAB);
+  var dailySheet = ss.getSheetByName(DAILY_TAB);
+  if (!marketsSheet || !dailySheet || marketsSheet.getLastRow() === 0 || dailySheet.getLastRow() === 0) {
+    return null;
+  }
+  return { marketsSheet: marketsSheet, dailySheet: dailySheet };
+}
+
 function ensureSchema_(ss) {
   var marketsSheet = ss.getSheetByName(MARKETS_TAB);
   if (!marketsSheet) {
     marketsSheet = ss.insertSheet(MARKETS_TAB);
   }
-  marketsSheet.getRange('A:I').setNumberFormat('@');
   if (marketsSheet.getLastRow() === 0) {
+    marketsSheet.getRange('A:I').setNumberFormat('@');
     marketsSheet.getRange(1, 1, 1, MARKETS_HEADERS.length).setValues([MARKETS_HEADERS]);
     var ist = getISTInfo_();
     var seedRows = DEFAULT_MARKETS.map(function (m) {
@@ -209,8 +227,8 @@ function ensureSchema_(ss) {
   if (!dailySheet) {
     dailySheet = ss.insertSheet(DAILY_TAB);
   }
-  dailySheet.getRange('A:G').setNumberFormat('@');
   if (dailySheet.getLastRow() === 0) {
+    dailySheet.getRange('A:G').setNumberFormat('@');
     dailySheet.getRange(1, 1, 1, DAILY_HEADERS.length).setValues([DAILY_HEADERS]);
   }
 

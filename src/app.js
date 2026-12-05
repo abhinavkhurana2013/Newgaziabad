@@ -229,7 +229,7 @@ export async function initApp() {
     const { eventType, record, table } = payload || {};
 
     if (!record || eventType === 'SYNC') {
-      await loadMarketsData(false);
+      await loadMarketsData(false, true, true);
       return;
     }
 
@@ -368,7 +368,7 @@ export async function initApp() {
 let latestLoadSeq = 0;
 
 // Fetch and render markets
-async function loadMarketsData(showLoader = true, shouldAnimate = true) {
+async function loadMarketsData(showLoader = true, shouldAnimate = true, forceFresh = false) {
   const loadSeq = ++latestLoadSeq;
 
   if (!navigator.onLine) {
@@ -397,7 +397,7 @@ async function loadMarketsData(showLoader = true, shouldAnimate = true) {
       lastRenderedSnapshot = '';
     }
 
-    const snap = await fetchLiveSnapshot({ fresh: true });
+    const snap = await fetchLiveSnapshot({ fresh: forceFresh });
 
     if (loadSeq !== latestLoadSeq) return;
 
@@ -816,6 +816,8 @@ function renderMarketCards(markets, dateResultsMap, prevDateResultsMap, shouldAn
       if (emptyMsg) {
         emptyMsg.textContent = currentSearchQuery
           ? `No markets matching "${currentSearchQuery}"`
+          : !lastSnapshotSheetConfigured
+          ? 'Live market results are temporarily unavailable (Google Sheet not connected on server).'
           : 'No Results Available';
       }
     }
@@ -1182,7 +1184,7 @@ function setupRefreshButton() {
       refreshBtn.disabled = true;
 
       try {
-        await loadMarketsData(true);
+        await loadMarketsData(true, true, true);
         showToast('🔄 App & Live Markets refreshed!', 'success');
       } catch (err) {
         showToast('⚠️ Refresh failed', 'error');
@@ -1459,7 +1461,10 @@ function startAutoShiftTicker() {
   async function checkAndRender() {
     if (!isLoading && !document.hidden && navigator.onLine) {
       try {
-        const snap = await fetchLiveSnapshot({ fresh: true });
+        const snap = await fetchLiveSnapshot({ fresh: false });
+        if (snap.fromCache && snap.error && allMarkets.length > 0 && (!snap.markets || snap.markets.length === 0)) {
+          return;
+        }
         allMarkets = snap.markets || [];
         allResults = snap.results || [];
         snapshotLoadedOnce = true;

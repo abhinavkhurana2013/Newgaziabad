@@ -46,6 +46,7 @@ let selectedDateMap = new Map();
 let editingMarketId = null;
 let pendingDeleteMarket = null;
 let isEnvManagedAuth = false;
+let lastUnlockAt = 0;
 let activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: false };
 let confirmResolver = null;
 
@@ -117,8 +118,21 @@ function resolveConfirmModal(accepted) {
 
 function handlePotentialSessionExpiry(err) {
   if (err && err.status === 401) {
-    showToast('Session expired. Please unlock the panel again.', 'error');
-    evaluateGate();
+    const justUnlocked = Date.now() - lastUnlockAt < 10000;
+    const msg =
+      justUnlocked && !isEnvManagedAuth
+        ? 'Serverless session mismatch: ADMIN_PASSWORD is not set in Vercel Environment Variables. Add ADMIN_PASSWORD and APPS_SCRIPT_URL in Vercel Settings and redeploy.'
+        : 'Session expired. Please unlock the panel again.';
+    showToast(msg, 'error');
+    evaluateGate().then(() => {
+      if (justUnlocked && !isEnvManagedAuth) {
+        const errBox = document.getElementById('login-error-box');
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.classList.remove('hidden');
+        }
+      }
+    });
     return true;
   }
   return false;
@@ -666,9 +680,9 @@ async function copyAppsScriptToClipboard() {
   }
 }
 
-async function enterWorkspaceOrScriptSetup() {
+async function enterWorkspaceOrScriptSetup(prefetchedCfg = null) {
   try {
-    const cfg = await getAppsScriptConfig();
+    const cfg = prefetchedCfg || (await getAppsScriptConfig());
     if (!cfg.connected) {
       activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: Boolean(cfg.envManaged) };
       showScreen('script-setup-screen');
@@ -706,10 +720,31 @@ async function enterWorkspaceOrScriptSetup() {
   }
 }
 
+function updateVercelEnvGateNotices(status) {
+  const showWarning = Boolean(status?.vercelMissingEnv);
+  const missingVars = [];
+  if (!status?.envManaged) missingVars.push('ADMIN_PASSWORD');
+  if (!status?.appsScriptEnvManaged) missingVars.push('APPS_SCRIPT_URL');
+  const message =
+    missingVars.length > 0
+      ? `Add ${missingVars.join(' and ')} in Vercel → Settings → Environment Variables, then redeploy so serverless containers keep your login and Google Sheet synced.`
+      : '';
+
+  ['setup-vercel-env-warning', 'login-vercel-env-warning'].forEach((id) => {
+    const box = document.getElementById(id);
+    if (!box) return;
+    const textEl = box.querySelector('.vercel-env-warning-text');
+    if (textEl) textEl.textContent = message;
+    if (showWarning && message) box.classList.remove('hidden');
+    else box.classList.add('hidden');
+  });
+}
+
 async function evaluateGate() {
   try {
     const status = await getAdminAuthStatus();
     isEnvManagedAuth = Boolean(status.envManaged);
+    updateVercelEnvGateNotices(status);
     if (status.authenticated) {
       await enterWorkspaceOrScriptSetup();
     } else if (status.setupRequired) {
@@ -759,10 +794,11 @@ function attachListeners() {
 
     btn.disabled = true;
     try {
-      await setupAdminPassword(pwd);
+      const setupRes = await setupAdminPassword(pwd);
+      lastUnlockAt = Date.now();
       pwdInput.value = '';
       showToast('Admin password saved!', 'success');
-      await enterWorkspaceOrScriptSetup();
+      await enterWorkspaceOrScriptSetup(setupRes?.scriptConfig || null);
     } catch (err) {
       errBox.textContent = err.message || 'Setup failed.';
       errBox.classList.remove('hidden');
@@ -782,10 +818,11 @@ function attachListeners() {
 
     btn.disabled = true;
     try {
-      await loginAdminPassword(pwd);
+      const loginRes = await loginAdminPassword(pwd);
+      lastUnlockAt = Date.now();
       pwdInput.value = '';
       showToast('Unlocked!', 'success');
-      await enterWorkspaceOrScriptSetup();
+      await enterWorkspaceOrScriptSetup(loginRes?.scriptConfig || null);
     } catch (err) {
       errBox.textContent = err.message || 'Incorrect password.';
       errBox.classList.remove('hidden');
