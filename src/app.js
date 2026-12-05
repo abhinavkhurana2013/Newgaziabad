@@ -43,7 +43,6 @@ let selectedUserDateIso = getTodayIsoDateStr();
 let cachedDateResults = new Map(); // dateIso -> Map(market_name -> result_number)
 let knownTodayResultsMap = new Map(); // market_name -> declared_number
 let snapshotLoadedOnce = false;
-let lastSnapshotSheetConfigured = true;
 
 function lookupDateMapValue(map, marketName) {
   if (!map || !marketName) return undefined;
@@ -404,7 +403,6 @@ async function loadMarketsData(showLoader = true, shouldAnimate = true, forceFre
     allMarkets = snap.markets || [];
     allResults = snap.results || [];
     snapshotLoadedOnce = true;
-    lastSnapshotSheetConfigured = snap.sheetConfigured !== false;
 
     // Evaluate IST daily auto-shifts (Gali at 1:00 AM IST, Disawer at 12:21 AM IST, Others at 12:00 AM IST)
     try {
@@ -414,7 +412,6 @@ async function loadMarketsData(showLoader = true, shouldAnimate = true, forceFre
         if (loadSeq !== latestLoadSeq) return;
         allMarkets = freshSnap.markets || [];
         allResults = freshSnap.results || [];
-        lastSnapshotSheetConfigured = freshSnap.sheetConfigured !== false;
       }
     } catch (shiftErr) {
       console.warn('Auto-shift check notice:', shiftErr);
@@ -816,8 +813,6 @@ function renderMarketCards(markets, dateResultsMap, prevDateResultsMap, shouldAn
       if (emptyMsg) {
         emptyMsg.textContent = currentSearchQuery
           ? `No markets matching "${currentSearchQuery}"`
-          : !lastSnapshotSheetConfigured
-          ? 'Live market results are temporarily unavailable (Google Sheet not connected on server).'
           : 'No Results Available';
       }
     }
@@ -1412,11 +1407,7 @@ function updateServerStatusBanner(status) {
 function updateConnectionBanner() {
   const dbStatusEl = document.getElementById('db-connection-status');
   if (dbStatusEl) {
-    if (!lastSnapshotSheetConfigured) {
-      dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-amber-700 font-bold bg-amber-50 px-2.5 py-1 rounded-full border border-amber-300"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Sheet Not Connected</span>`;
-    } else {
-      dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>Live Result Server</span>`;
-    }
+    dbStatusEl.innerHTML = `<span class="inline-flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200"><span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>Live Result Server</span>`;
   }
 }
 
@@ -1468,7 +1459,6 @@ function startAutoShiftTicker() {
         allMarkets = snap.markets || [];
         allResults = snap.results || [];
         snapshotLoadedOnce = true;
-        lastSnapshotSheetConfigured = snap.sheetConfigured !== false;
         cachedDateResults.clear();
         updateKnownMarkets(allMarkets);
         updateConnectionBanner();

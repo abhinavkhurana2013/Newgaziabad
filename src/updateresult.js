@@ -1,15 +1,10 @@
 import './index.css';
-import { APPS_SCRIPT_CODE } from './apps-script-code.js';
 import {
   getAdminAuthStatus,
   setupAdminPassword,
   loginAdminPassword,
   logoutAdminSession,
   changeAdminPassword,
-  getAppsScriptConfig,
-  connectAppsScriptUrl,
-  disconnectAppsScript,
-  testAppsScriptConnection,
   executeAutoShiftIST,
   fetchLiveSnapshot,
   addMarket,
@@ -46,9 +41,8 @@ let selectedDateMap = new Map();
 let editingMarketId = null;
 let pendingDeleteMarket = null;
 let isEnvManagedAuth = false;
+let isSupabaseConfigured = false;
 let lastUnlockAt = 0;
-let activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: false };
-let confirmResolver = null;
 
 function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
@@ -81,47 +75,12 @@ function showToast(message, type = 'info') {
   }, 3800);
 }
 
-function confirmAction(title, message, confirmLabel = 'Confirm Update') {
-  const modal = document.getElementById('sheets-confirm-modal');
-  const titleEl = document.getElementById('sheets-confirm-title');
-  const msgEl = document.getElementById('sheets-confirm-message');
-  const okBtn = document.getElementById('sheets-confirm-ok-btn');
-
-  if (!modal || !titleEl || !msgEl || !okBtn) {
-    return Promise.resolve(false);
-  }
-
-  if (confirmResolver) {
-    confirmResolver(false);
-    confirmResolver = null;
-  }
-
-  titleEl.textContent = title;
-  msgEl.textContent = message;
-  okBtn.textContent = confirmLabel;
-  modal.classList.remove('hidden');
-
-  return new Promise((resolve) => {
-    confirmResolver = resolve;
-  });
-}
-
-function resolveConfirmModal(accepted) {
-  const modal = document.getElementById('sheets-confirm-modal');
-  if (modal) modal.classList.add('hidden');
-  if (confirmResolver) {
-    const fn = confirmResolver;
-    confirmResolver = null;
-    fn(Boolean(accepted));
-  }
-}
-
 function handlePotentialSessionExpiry(err) {
   if (err && err.status === 401) {
     const justUnlocked = Date.now() - lastUnlockAt < 10000;
     const msg =
       justUnlocked && !isEnvManagedAuth
-        ? 'Serverless session mismatch: ADMIN_PASSWORD is not set in Vercel Environment Variables. Add ADMIN_PASSWORD and APPS_SCRIPT_URL in Vercel Settings and redeploy.'
+        ? 'Serverless session mismatch: set ADMIN_PASSWORD in your environment variables and redeploy.'
         : 'Session expired. Please unlock the panel again.';
     showToast(msg, 'error');
     evaluateGate().then(() => {
@@ -191,7 +150,6 @@ function showScreen(screenId) {
     'auth-loading-screen',
     'owner-setup-screen',
     'owner-login-screen',
-    'script-setup-screen',
     'admin-workspace'
   ];
   screens.forEach((id) => {
@@ -223,61 +181,15 @@ function startIstClock() {
   setInterval(update, 1000);
 }
 
-function updateConnectedBannerUI() {
-  const titleEl = document.getElementById('connected-sheet-title');
-  const urlEl = document.getElementById('connected-script-url-text');
-  const openLinkEl = document.getElementById('open-google-sheet-link');
-  const badgeEl = document.getElementById('script-status-badge');
-  const warningBox = document.getElementById('vercel-env-warning-box');
-  const envNote = document.getElementById('env-managed-note');
-
-  if (titleEl) {
-    titleEl.textContent = activeScriptMeta.spreadsheetName || 'Google Sheet Database';
-  }
-  if (urlEl) {
-    urlEl.textContent = activeScriptMeta.appsScriptUrl || '';
-  }
-  if (openLinkEl) {
-    if (activeScriptMeta.spreadsheetId) {
-      openLinkEl.href = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(activeScriptMeta.spreadsheetId)}/edit`;
-      openLinkEl.classList.remove('hidden');
-    } else {
-      openLinkEl.classList.add('hidden');
-    }
-  }
-  if (badgeEl) {
-    badgeEl.textContent = activeScriptMeta.appsScriptUrl ? 'Connected' : 'Not Connected';
-  }
-  if (warningBox && envNote) {
-    if (activeScriptMeta.envManaged) {
-      warningBox.classList.add('hidden');
-      envNote.classList.remove('hidden');
-    } else {
-      warningBox.classList.remove('hidden');
-      envNote.classList.add('hidden');
-    }
-  }
-}
-
 async function refreshWorkspaceData() {
   const syncErrBanner = document.getElementById('admin-sync-error-banner');
   const syncErrMsg = document.getElementById('admin-sync-error-message');
   const snap = await fetchLiveSnapshot({ fresh: true });
 
-  if (!snap.sheetConfigured || snap.error) {
+  if (snap.error) {
     if (syncErrBanner && syncErrMsg) {
-      syncErrMsg.textContent = snap.error
-        ? `Could not load live rows from your Google Sheet (${snap.error}).`
-        : 'This server instance does not have APPS_SCRIPT_URL configured in Environment Variables. On Vercel or multi-server hosts, add APPS_SCRIPT_URL and ADMIN_PASSWORD in Vercel → Settings → Environment Variables and redeploy so all requests read your Google Sheet.';
+      syncErrMsg.textContent = `Could not load live rows from server (${snap.error}).`;
       syncErrBanner.classList.remove('hidden');
-    }
-    if (!snap.sheetConfigured) {
-      allMarkets = [];
-      selectedDateMap = new Map();
-      renderOverdueBanner();
-      renderQuickUpdaterTable();
-      renderManageMarketsList();
-      return;
     }
   } else if (syncErrBanner) {
     syncErrBanner.classList.add('hidden');
@@ -508,7 +420,7 @@ async function publishAllChangedRows() {
         inp.dataset.marketId
       );
     }
-    showToast(`Saved ${changed.length} result update(s) to Google Sheet!`, 'success');
+    showToast(`Saved ${changed.length} result update(s)!`, 'success');
     await refreshWorkspaceData();
   } catch (err) {
     if (!handlePotentialSessionExpiry(err)) {
@@ -671,31 +583,28 @@ function renderPresetsList() {
   });
 }
 
-async function copyAppsScriptToClipboard() {
-  try {
-    await navigator.clipboard.writeText(APPS_SCRIPT_CODE);
-    showToast('Apps Script code copied to clipboard!', 'success');
-  } catch {
-    showToast('Unable to auto-copy. Expand and select the script manually.', 'info');
+function updateDatabaseStatusUI() {
+  const badge = document.getElementById('admin-db-badge');
+  const notice = document.getElementById('supabase-env-notice');
+  if (badge) {
+    if (isSupabaseConfigured) {
+      badge.textContent = 'Supabase Connected';
+      badge.className =
+        'hidden sm:inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-950 border border-emerald-700 text-emerald-300';
+    } else {
+      badge.textContent = 'Local Temp DB';
+      badge.className =
+        'hidden sm:inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-950 border border-amber-700 text-amber-300';
+    }
+  }
+  if (notice) {
+    if (isSupabaseConfigured) notice.classList.add('hidden');
+    else notice.classList.remove('hidden');
   }
 }
 
-async function enterWorkspaceOrScriptSetup(prefetchedCfg = null) {
+async function enterWorkspace() {
   try {
-    const cfg = prefetchedCfg || (await getAppsScriptConfig());
-    if (!cfg.connected) {
-      activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: Boolean(cfg.envManaged) };
-      showScreen('script-setup-screen');
-      return;
-    }
-
-    activeScriptMeta = {
-      appsScriptUrl: cfg.appsScriptUrl || '',
-      spreadsheetName: cfg.spreadsheetName || 'Google Sheet Database',
-      spreadsheetId: cfg.spreadsheetId || '',
-      envManaged: Boolean(cfg.envManaged)
-    };
-
     const changePwdBtn = document.getElementById('open-change-pwd-btn');
     if (changePwdBtn) {
       if (isEnvManagedAuth) changePwdBtn.classList.add('hidden');
@@ -703,7 +612,7 @@ async function enterWorkspaceOrScriptSetup(prefetchedCfg = null) {
     }
 
     showScreen('admin-workspace');
-    updateConnectedBannerUI();
+    updateDatabaseStatusUI();
     startIstClock();
 
     try {
@@ -715,38 +624,18 @@ async function enterWorkspaceOrScriptSetup(prefetchedCfg = null) {
     await refreshWorkspaceData();
   } catch (err) {
     if (!handlePotentialSessionExpiry(err)) {
-      showToast(err.message || 'Unable to load Apps Script configuration.', 'error');
+      showToast(err.message || 'Unable to load control panel workspace.', 'error');
     }
   }
-}
-
-function updateVercelEnvGateNotices(status) {
-  const showWarning = Boolean(status?.vercelMissingEnv);
-  const missingVars = [];
-  if (!status?.envManaged) missingVars.push('ADMIN_PASSWORD');
-  if (!status?.appsScriptEnvManaged) missingVars.push('APPS_SCRIPT_URL');
-  const message =
-    missingVars.length > 0
-      ? `Add ${missingVars.join(' and ')} in Vercel → Settings → Environment Variables, then redeploy so serverless containers keep your login and Google Sheet synced.`
-      : '';
-
-  ['setup-vercel-env-warning', 'login-vercel-env-warning'].forEach((id) => {
-    const box = document.getElementById(id);
-    if (!box) return;
-    const textEl = box.querySelector('.vercel-env-warning-text');
-    if (textEl) textEl.textContent = message;
-    if (showWarning && message) box.classList.remove('hidden');
-    else box.classList.add('hidden');
-  });
 }
 
 async function evaluateGate() {
   try {
     const status = await getAdminAuthStatus();
     isEnvManagedAuth = Boolean(status.envManaged);
-    updateVercelEnvGateNotices(status);
+    isSupabaseConfigured = Boolean(status.supabaseConfigured);
     if (status.authenticated) {
-      await enterWorkspaceOrScriptSetup();
+      await enterWorkspace();
     } else if (status.setupRequired) {
       showScreen('owner-setup-screen');
     } else {
@@ -759,12 +648,6 @@ async function evaluateGate() {
 }
 
 function attachListeners() {
-  // Populate script preview text nodes safely
-  const inlineCodeEl = document.getElementById('apps-script-code-preview');
-  const modalCodeEl = document.getElementById('modal-script-code-content');
-  if (inlineCodeEl) inlineCodeEl.textContent = APPS_SCRIPT_CODE;
-  if (modalCodeEl) modalCodeEl.textContent = APPS_SCRIPT_CODE;
-
   // Password show/hide toggles
   document.querySelectorAll('.toggle-pwd-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -794,11 +677,11 @@ function attachListeners() {
 
     btn.disabled = true;
     try {
-      const setupRes = await setupAdminPassword(pwd);
+      await setupAdminPassword(pwd);
       lastUnlockAt = Date.now();
       pwdInput.value = '';
       showToast('Admin password saved!', 'success');
-      await enterWorkspaceOrScriptSetup(setupRes?.scriptConfig || null);
+      await enterWorkspace();
     } catch (err) {
       errBox.textContent = err.message || 'Setup failed.';
       errBox.classList.remove('hidden');
@@ -818,11 +701,11 @@ function attachListeners() {
 
     btn.disabled = true;
     try {
-      const loginRes = await loginAdminPassword(pwd);
+      await loginAdminPassword(pwd);
       lastUnlockAt = Date.now();
       pwdInput.value = '';
       showToast('Unlocked!', 'success');
-      await enterWorkspaceOrScriptSetup(loginRes?.scriptConfig || null);
+      await enterWorkspace();
     } catch (err) {
       errBox.textContent = err.message || 'Incorrect password.';
       errBox.classList.remove('hidden');
@@ -840,123 +723,8 @@ function attachListeners() {
     });
   });
 
-  // Copy & toggle Apps Script Code / URL
-  document.getElementById('copy-script-url-btn')?.addEventListener('click', async () => {
-    if (!activeScriptMeta.appsScriptUrl) return;
-    try {
-      await navigator.clipboard.writeText(activeScriptMeta.appsScriptUrl);
-      showToast('Copied APPS_SCRIPT_URL! Add it in Vercel Environment Variables.', 'success');
-    } catch {
-      showToast('Copy failed. Please select and copy the URL text manually.', 'info');
-    }
-  });
-
-  document.getElementById('copy-apps-script-btn')?.addEventListener('click', copyAppsScriptToClipboard);
-  document.getElementById('modal-copy-script-btn')?.addEventListener('click', copyAppsScriptToClipboard);
-
-  document.getElementById('toggle-apps-script-preview-btn')?.addEventListener('click', () => {
-    const pre = document.getElementById('apps-script-code-preview');
-    const btn = document.getElementById('toggle-apps-script-preview-btn');
-    if (!pre || !btn) return;
-    const hidden = pre.classList.contains('hidden');
-    pre.classList.toggle('hidden', !hidden);
-    btn.textContent = hidden ? 'Hide Code' : 'Show Code';
-  });
-
-  document.getElementById('view-script-code-btn')?.addEventListener('click', () => {
-    document.getElementById('apps-script-modal')?.classList.remove('hidden');
-  });
-  document.getElementById('close-script-modal-btn')?.addEventListener('click', () => {
-    document.getElementById('apps-script-modal')?.classList.add('hidden');
-  });
-
-  // Connect Apps Script Form
-  document.getElementById('connect-apps-script-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const urlInput = document.getElementById('apps-script-url-input');
-    const secretInput = document.getElementById('apps-script-secret-input');
-    const errBox = document.getElementById('script-setup-error-box');
-    const btn = document.getElementById('connect-apps-script-btn');
-
-    if (errBox) errBox.classList.add('hidden');
-    const scriptUrl = urlInput?.value.trim() || '';
-    const secret = secretInput?.value.trim() || '';
-
-    btn.disabled = true;
-    btn.textContent = 'Connecting & Initializing Sheet...';
-
-    try {
-      const res = await connectAppsScriptUrl(scriptUrl, secret);
-      if (urlInput) urlInput.value = '';
-      if (secretInput) secretInput.value = '';
-      showToast(`Connected to "${res.spreadsheetName || 'Google Sheet'}"!`, 'success');
-      await enterWorkspaceOrScriptSetup();
-    } catch (err) {
-      if (!handlePotentialSessionExpiry(err)) {
-        if (errBox) {
-          errBox.textContent = err.message || 'Could not connect Apps Script URL.';
-          errBox.classList.remove('hidden');
-        }
-        showToast(err.message || 'Connection failed.', 'error');
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Test & Connect Google Sheet';
-    }
-  });
-
-  // Test Connection
   document.getElementById('admin-resync-banner-btn')?.addEventListener('click', async () => {
-    await enterWorkspaceOrScriptSetup();
-  });
-
-  document.getElementById('test-script-btn')?.addEventListener('click', async () => {
-    const btn = document.getElementById('test-script-btn');
-    btn.disabled = true;
-    btn.textContent = 'Testing...';
-    try {
-      const res = await testAppsScriptConnection();
-      activeScriptMeta.spreadsheetName = res.spreadsheetName || activeScriptMeta.spreadsheetName;
-      activeScriptMeta.spreadsheetId = res.spreadsheetId || activeScriptMeta.spreadsheetId;
-      updateConnectedBannerUI();
-      showToast(`Connected OK: "${res.spreadsheetName}" (${res.marketsCount} markets)`, 'success');
-    } catch (err) {
-      if (!handlePotentialSessionExpiry(err)) {
-        showToast(err.message || 'Connection test failed.', 'error');
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Test Connection';
-    }
-  });
-
-  // Disconnect Sheet
-  document.getElementById('banner-disconnect-sheet-btn')?.addEventListener('click', async () => {
-    const confirmed = await confirmAction(
-      'Disconnect Current Google Sheet?',
-      'This will disconnect the current Google Apps Script URL so you can create and connect a new Google Sheet.',
-      'Disconnect Sheet'
-    );
-    if (!confirmed) return;
-
-    try {
-      await disconnectAppsScript();
-      activeScriptMeta = { appsScriptUrl: '', spreadsheetName: '', spreadsheetId: '', envManaged: false };
-      showToast('Google Sheet disconnected. Ready to connect your new sheet.', 'success');
-      showScreen('script-setup-screen');
-    } catch (err) {
-      if (!handlePotentialSessionExpiry(err)) {
-        showToast(err.message || 'Failed to disconnect sheet.', 'error');
-      }
-    }
-  });
-
-  // Confirm modal actions
-  document.getElementById('sheets-confirm-cancel-btn')?.addEventListener('click', () => {
-    resolveConfirmModal(false);
-  });
-  document.getElementById('sheets-confirm-ok-btn')?.addEventListener('click', () => {
-    resolveConfirmModal(true);
+    await refreshWorkspaceData();
   });
 
   // Quick date picker
@@ -1080,7 +848,7 @@ function attachListeners() {
     document.getElementById('reset-history-modal').classList.add('hidden');
     try {
       await clearAllHistoricalAndMonthlyResults(resetCurrent);
-      showToast('DailyResults tab cleared.', 'success');
+      showToast('Historical results cleared.', 'success');
       await refreshWorkspaceData();
     } catch (err) {
       if (!handlePotentialSessionExpiry(err)) {

@@ -1,12 +1,12 @@
 /**
- * Results API & Google Apps Script Client Store
- * Public pages read via /api/* backed by Google Apps Script Web App.
- * Admin mutations authenticate via in-memory Bearer token -> /api/admin/* -> Apps Script doPost.
+ * Results API Client Store
+ * Public pages read via /api/*.
+ * Admin mutations authenticate via in-memory Bearer token -> /api/admin/*.
  */
 
 export const DB_START_DATE = '2026-08-10';
-const CACHE_MARKETS_KEY = 'ng_cached_markets_apps_script_v1';
-const CACHE_RESULTS_KEY = 'ng_cached_results_apps_script_v1';
+const CACHE_MARKETS_KEY = 'ng_cached_markets_v2';
+const CACHE_RESULTS_KEY = 'ng_cached_results_v2';
 
 // Strict in-memory session token (never stored in localStorage/sessionStorage)
 let adminBearerToken = null;
@@ -174,6 +174,14 @@ export function toNumericOrNull(val) {
 
 export function extractResultString(val) {
   if (val === null || val === undefined) return null;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return null;
+    const intVal = Math.trunc(val);
+    if (intVal >= 0 && intVal < 10) {
+      return String(intVal).padStart(2, '0');
+    }
+    return String(intVal);
+  }
   const str = String(val).trim();
   if (
     str === '' ||
@@ -209,6 +217,11 @@ export function formatDbDateToDisplay(dateIso) {
 
 export function formatTodayDisplayNumber(val) {
   if (val === null || val === undefined) return 'XX';
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return 'XX';
+    const intVal = Math.trunc(val);
+    return intVal >= 0 && intVal < 10 ? String(intVal).padStart(2, '0') : String(intVal);
+  }
   const str = String(val).trim();
   if (
     str === '' ||
@@ -223,6 +236,11 @@ export function formatTodayDisplayNumber(val) {
 
 export function formatYesterdayDisplayNumber(val) {
   if (val === null || val === undefined) return '--';
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '--';
+    const intVal = Math.trunc(val);
+    return intVal >= 0 && intVal < 10 ? String(intVal).padStart(2, '0') : String(intVal);
+  }
   const str = String(val).trim();
   if (
     str === '' ||
@@ -328,14 +346,10 @@ function parseBooleanCell(val) {
 
 function normalizeMarketRecord(record) {
   if (!record) return record;
-  const rawToday =
-    record.today_number !== undefined && record.today_number !== null
-      ? record.today_number
-      : record.first_number;
-  const rawYesterday =
-    record.yesterday_number !== undefined && record.yesterday_number !== null
-      ? record.yesterday_number
-      : record.second_number;
+  const hasTodayKey = 'today_number' in record;
+  const hasYestKey = 'yesterday_number' in record;
+  const rawToday = hasTodayKey ? record.today_number : record.first_number;
+  const rawYesterday = hasYestKey ? record.yesterday_number : record.second_number;
 
   const todayVal = formatTodayDisplayNumber(rawToday);
   const yesterdayVal = formatYesterdayDisplayNumber(rawYesterday);
@@ -466,25 +480,18 @@ export async function fetchLiveSnapshot({ fresh = false } = {}) {
     try {
       const endpoint = fresh ? '/api/snapshot?fresh=1' : '/api/snapshot';
       const data = await fetchJsonWithRetry(endpoint, 3);
-      const sheetConfigured = data.sheetConfigured !== false;
       const markets = (Array.isArray(data.markets) ? data.markets : []).map(normalizeAndApplyDisplayShift);
       const results = (Array.isArray(data.results) ? data.results : [])
         .filter((x) => x && x.result_date)
         .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')));
 
-      if (sheetConfigured) {
-        writeLocalCache(CACHE_MARKETS_KEY, markets);
-        writeLocalCache(CACHE_RESULTS_KEY, results);
-      } else {
-        removeLocalCache(CACHE_MARKETS_KEY);
-        removeLocalCache(CACHE_RESULTS_KEY);
-      }
+      writeLocalCache(CACHE_MARKETS_KEY, markets);
+      writeLocalCache(CACHE_RESULTS_KEY, results);
 
       const snapshot = {
         fetchedAt: Date.now(),
         markets,
         results,
-        sheetConfigured,
         fromCache: false,
         error: null
       };
@@ -505,9 +512,8 @@ export async function fetchLiveSnapshot({ fresh = false } = {}) {
               .filter((x) => x && x.result_date)
               .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')))
           : [],
-        sheetConfigured: hasCached,
         fromCache: true,
-        error: err?.message || 'Unable to load markets from Google Sheet.'
+        error: err?.message || 'Unable to load markets from server.'
       };
     }
   })();
@@ -573,7 +579,7 @@ export async function fetchMarketHistory(marketName, yearMonth = 'ALL', marketId
 }
 
 // ======================================================
-// ADMIN AUTHENTICATION & APPS SCRIPT API CALLS
+// ADMIN AUTHENTICATION & SERVER API CALLS
 // ======================================================
 
 async function adminApiFetch(path, options = {}) {
@@ -646,37 +652,6 @@ export async function changeAdminPassword(currentPassword, newPassword) {
   });
 }
 
-export async function getAppsScriptConfig() {
-  return adminApiFetch('/api/admin/script-config');
-}
-
-export async function connectAppsScriptUrl(appsScriptUrl, secret = '') {
-  const res = await adminApiFetch('/api/admin/script-config', {
-    method: 'POST',
-    body: JSON.stringify({ appsScriptUrl, secret })
-  });
-  invalidateClientSnapshotCache();
-  broadcastLocalChange({ eventType: 'SYNC', table: 'all', record: null });
-  return res;
-}
-
-export async function disconnectAppsScript() {
-  const res = await adminApiFetch('/api/admin/script-disconnect', {
-    method: 'POST'
-  });
-  invalidateClientSnapshotCache();
-  removeLocalCache(CACHE_MARKETS_KEY);
-  removeLocalCache(CACHE_RESULTS_KEY);
-  broadcastLocalChange({ eventType: 'SYNC', table: 'all', record: null });
-  return res;
-}
-
-export async function testAppsScriptConnection() {
-  return adminApiFetch('/api/admin/test-script', {
-    method: 'POST'
-  });
-}
-
 export async function executeAutoShiftIST() {
   if (!adminBearerToken) return false;
   try {
@@ -687,7 +662,7 @@ export async function executeAutoShiftIST() {
     }
     return Boolean(res.shifted);
   } catch (err) {
-    console.warn('[Apps Script IST Auto-Shift Notice]:', err?.message || err);
+    console.warn('[IST Auto-Shift Notice]:', err?.message || err);
     return false;
   }
 }
