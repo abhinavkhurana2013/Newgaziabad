@@ -42,6 +42,8 @@ let editingMarketId = null;
 let pendingDeleteMarket = null;
 let isEnvManagedAuth = false;
 let isSupabaseConfigured = false;
+let hasSupabaseUrl = false;
+let hasSupabaseKey = false;
 let lastUnlockAt = 0;
 
 function showToast(message, type = 'info') {
@@ -598,8 +600,18 @@ function updateDatabaseStatusUI() {
     }
   }
   if (notice) {
-    if (isSupabaseConfigured) notice.classList.add('hidden');
-    else notice.classList.remove('hidden');
+    if (isSupabaseConfigured) {
+      notice.classList.add('hidden');
+    } else {
+      const p = notice.querySelector('p');
+      if (p && (hasSupabaseUrl || hasSupabaseKey)) {
+        const missing = !hasSupabaseUrl
+          ? 'SUPABASE_URL'
+          : 'SUPABASE_ANON_KEY (or SUPABASE_SERVICE_ROLE_KEY)';
+        p.textContent = `Partial configuration detected on server — missing or invalid ${missing}. Add both SUPABASE_URL and SUPABASE_ANON_KEY in your hosting Environment Variables / Secrets and redeploy.`;
+      }
+      notice.classList.remove('hidden');
+    }
   }
 }
 
@@ -634,6 +646,8 @@ async function evaluateGate() {
     const status = await getAdminAuthStatus();
     isEnvManagedAuth = Boolean(status.envManaged);
     isSupabaseConfigured = Boolean(status.supabaseConfigured);
+    hasSupabaseUrl = Boolean(status.hasSupabaseUrl);
+    hasSupabaseKey = Boolean(status.hasSupabaseKey);
     if (status.authenticated) {
       await enterWorkspace();
     } else if (status.setupRequired) {

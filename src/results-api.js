@@ -485,11 +485,17 @@ export async function fetchLiveSnapshot({ fresh = false } = {}) {
         .filter((x) => x && x.result_date)
         .sort((a, b) => String(b.result_date || '').localeCompare(String(a.result_date || '')));
 
-      writeLocalCache(CACHE_MARKETS_KEY, markets);
-      writeLocalCache(CACHE_RESULTS_KEY, results);
+      if (data.database !== 'local-json') {
+        writeLocalCache(CACHE_MARKETS_KEY, markets);
+        writeLocalCache(CACHE_RESULTS_KEY, results);
+      } else {
+        removeLocalCache(CACHE_MARKETS_KEY);
+        removeLocalCache(CACHE_RESULTS_KEY);
+      }
 
       const snapshot = {
         fetchedAt: Date.now(),
+        database: data.database || 'supabase',
         markets,
         results,
         fromCache: false,
